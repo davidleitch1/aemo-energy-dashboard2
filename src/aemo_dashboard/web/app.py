@@ -141,12 +141,14 @@ app = FastAPI(title="NEM Today mockup")
 try:                       # tests import aemo_dashboard.web.app
     from . import pasa_data, pasa_transmission
     from . import battery_tod, demand_tod, network
+    from . import chart_export
 except ImportError:        # uvicorn runs `app:app` from this directory
     import pasa_data
     import pasa_transmission
     import battery_tod
     import demand_tod
     import network
+    import chart_export
 
 
 def q(sql: str, params: list | None = None) -> pd.DataFrame:
@@ -685,6 +687,7 @@ def _render_shell(body_html: str) -> str:
   <link href="https://unpkg.com/tabulator-tables@6.3.1/dist/css/tabulator_simple.min.css" rel="stylesheet">
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <script>{chart_export.JS}</script>
   <script src="https://unpkg.com/tabulator-tables@6.3.1/dist/js/tabulator.min.js"></script>
   <style>{SHELL_CSS}</style>
   <style>{PIVOT_TABULATOR_CSS}</style>
