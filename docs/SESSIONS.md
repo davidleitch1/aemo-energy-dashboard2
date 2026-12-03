@@ -37,6 +37,8 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Checked.** Bid file state loaded 66 bid / 404 dispatch files at restart (was 58/396 on 25 Nov), so it has been saving daily; the 25 Nov open item is closed.
 
+**Verified 4 Dec 09:33.** No lock events in any log since the 16:35 restart (17 h, including the 04:17 integrity run and 04:45 constraints repair). Collector applied 34 outage files; 3 nemweb fetch drops were retried next cycle. Cycle median 27.5 s. constraints_repair: 0 missing. Bid file state saved 06:06.
+
 **Remaining writers of constraints.duckdb besides the collector:** `constraints_repair.py` 04:45 daily, `backfill_constraints.py --auto` 05:30 on the 3rd/10th/17th/24th, manual jobs. Rare; they retry.
 
 ## 2026-11-25 (afternoon) — futures refresh to 22 Nov
