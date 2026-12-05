@@ -185,7 +185,6 @@ TABS = [
                                               ("tod",           "Time of day"),
                                               ("trends",        "Trends"),
                                               ("transmission",  "Transmission")]),
-    ("evening-peak",     "Evening peak",     []),
     ("prices",           "Prices",           [("analysis", "Price Analysis"),
                                               ("bands",    "Price Bands"),
                                               ("compare",  "Period Compare"),
@@ -2142,19 +2141,24 @@ def _render_compare_selectors(base_url, region, period, cmp_mode,
 
 @app.get("/prices/yoy", response_class=HTMLResponse)
 def prices_yoy(request: Request, region: str = "NEM", range: str = "30d",
-               block: str = "all", fuel: str = "") -> HTMLResponse:
+               block: str = "all", fuel: str = "",
+               start: str = "", end: str = "") -> HTMLResponse:
     """Prices, year on year (price_yoy module)."""
     if region not in dict(price_yoy.REGIONS):
         region = "NEM"
-    if range not in dict(price_yoy.RANGES):
+    if range not in dict(price_yoy.RANGES) and range != "custom":
         range = "30d"
     if block not in dict(price_yoy.BLOCKS):
         block = "all"
     fuel_param = fuel if fuel in dict(price_yoy.FUELS) else ""
     fuel_eff = fuel_param or price_yoy.default_fuel(region)
     base = "/prices/yoy"
+    if range == "custom" and price_yoy.custom_window(start, end) is None:
+        range = "30d"
+    if range != "custom":
+        start = end = ""
     cur = {"region": region, "range": range, "block": block,
-           "fuel": fuel_param}
+           "fuel": fuel_param, "start": start, "end": end}
 
     def others(key):
         return {k: v for k, v in cur.items() if k != key}
@@ -2162,15 +2166,18 @@ def prices_yoy(request: Request, region: str = "NEM", range: str = "30d",
     selectors = _render_selector_strip(
         _render_region_pills(base, region, others("region"),
                              regions=[r for r, _ in price_yoy.REGIONS]),
-        _render_choice_pills("Range", price_yoy.RANGES, range, base,
-                             others("range"), "range"),
+        _render_range_pills(base, range,
+                            {k: v for k, v in cur.items()
+                             if k not in ("range", "start", "end")},
+                            start=start, end=end,
+                            options=price_yoy.RANGES),
         _render_choice_pills("Time of day", price_yoy.BLOCKS, block, base,
                              others("block"), "block"),
         _render_choice_pills("Offers from", price_yoy.FUELS, fuel_eff, base,
                              others("fuel"), "fuel"))
     _, subtabs = TAB_LOOKUP["prices"]
     subtab_html = _render_subtab_nav("prices", subtabs, "yoy")
-    content = price_yoy.content_html(region, range, block, fuel_eff)
+    content = price_yoy.content_html(region, range, block, fuel_eff, start, end)
     body = _render_tab_body(subtab_html, selectors + content)
     if _is_htmx(request):
         return HTMLResponse(body)
@@ -4053,390 +4060,17 @@ def generation_mix_sub(sub: str, request: Request,
     return HTMLResponse(_render_shell(body))
 
 
-# ----------------------------------------------------------------------------
-# /evening-peak — period-on-period 4-panel comparison (17:00–22:00)
-# ----------------------------------------------------------------------------
-
-EVENING_PEAK_REGION_LIST = ["NEM", "NSW1", "QLD1", "SA1", "TAS1", "VIC1"]
-
-
-def _evening_peak_content(region: str, range_slug: str,
-                           start: str | None, end: str | None) -> str:
-    """4-panel comparison of evening peak (17:00–22:00) fuel mix and price
-    vs the same calendar window one year ago. Uses production's
-    `get_evening_data` helper so the numbers match the existing dashboard.
-    """
-    from datetime import date
-    from aemo_dashboard.evening_peak.evening_analysis import (
-        get_evening_data, get_latest_data_date,
-        FUEL_ORDER as EP_FUEL_ORDER,
-        FUEL_COLORS as EP_FUEL_COLORS,
-    )
-    from plotly.subplots import make_subplots
-
-    end_date = get_latest_data_date()
-
-    # Resolve period from the standard range pills. Anything <7d falls back
-    # to 30 days because the comparison needs a meaningful window.
-    if range_slug == "custom" and start and end:
-        s_d = date.fromisoformat(start)
-        e_d = date.fromisoformat(end)
-        end_date = e_d
-        period_days = max(7, (e_d - s_d).days + 1)
-    elif range_slug == "ytd":
-        period_days = (end_date - date(end_date.year, 1, 1)).days + 1
-    else:
-        period_days = {"7d": 7, "30d": 30, "1y": 365,
-                       "all": 365, "1h": 30, "24h": 30}.get(range_slug, 30)
-
-    end_excl = (end_date + timedelta(days=1)).strftime("%Y-%m-%d")
-    start_str = (end_date - timedelta(days=period_days - 1)).strftime("%Y-%m-%d")
-    pcp_end = end_date - timedelta(days=365)
-    pcp_end_excl = (pcp_end + timedelta(days=1)).strftime("%Y-%m-%d")
-    pcp_start = (pcp_end - timedelta(days=period_days - 1)).strftime("%Y-%m-%d")
-
-    try:
-        ty_data, ty_prices, _ = get_evening_data(start_str, end_excl, region)
-        ly_data, ly_prices, _ = get_evening_data(pcp_start, pcp_end_excl, region)
-    except Exception as exc:
-        return (f'<div class="placeholder">'
-                f'<p><strong>Couldn\'t load evening peak data.</strong></p>'
-                f'<p>{exc}</p></div>')
-
-    if ty_data.empty or ly_data.empty:
-        return ('<div class="placeholder">'
-                f'<p><strong>No evening peak data for {_region_display(region)} '
-                f'over {period_days} days.</strong></p></div>')
-
-    # Common ordering and y-axis cap across the two area panels
-    times = ty_data.index.tolist()
-    max_total_mw = max(
-        ty_data[[c for c in EP_FUEL_ORDER if c in ty_data.columns]].clip(lower=0).sum(axis=1).max(),
-        ly_data[[c for c in EP_FUEL_ORDER if c in ly_data.columns]].clip(lower=0).sum(axis=1).max(),
-    )
-    y_cap_gw = (max_total_mw / 1000) * 1.05
-
-    rd = _region_display(region)
-    ty_label = f"{datetime.strptime(start_str, '%Y-%m-%d'):%-d %b %Y} → {end_date:%-d %b %Y}"
-    ly_label = f"{datetime.strptime(pcp_start, '%Y-%m-%d'):%-d %b %Y} → {pcp_end:%-d %b %Y}"
-
-    # Use a real middle-dot — &middot; is HTML and Plotly subplot titles render
-    # as SVG; HTML entities pass through as literal text.
-    fig = make_subplots(
-        rows=2, cols=2,
-        subplot_titles=(
-            f"<b>{rd} this year</b> · {ty_label}",
-            f"<b>{rd} prior year</b> · {ly_label}",
-            "Demand-weighted price by time of day",
-            "Average MW change by fuel (this year − prior)",
-        ),
-        horizontal_spacing=0.10, vertical_spacing=0.24,
-        row_heights=[0.5, 0.5],
-    )
-
-    legend_shown: set[str] = set()
-
-    def add_area(data_df, row, col, stack_id: str):
-        """Stack fuels in a single subplot. Each subplot uses unique stackgroup
-        names so Plotly doesn't try to stack across the two side-by-side panels."""
-        x = list(range(len(times)))
-        for fuel in EP_FUEL_ORDER:
-            if fuel not in data_df.columns:
-                continue
-            values = data_df[fuel].reindex(times).fillna(0).values
-            if np.allclose(values, 0):
-                continue
-            color = EP_FUEL_COLORS.get(fuel, MUTED)
-            show = fuel not in legend_shown
-            legend_shown.add(fuel)
-            if fuel == "Net Imports":
-                pos = np.maximum(values, 0)
-                neg = np.minimum(values, 0)
-                if pos.any():
-                    fig.add_trace(go.Scatter(
-                        x=x, y=pos / 1000, mode="lines",
-                        stackgroup=f"{stack_id}-pos",
-                        line=dict(width=0.3, color=color),
-                        fillcolor=color,
-                        name=fuel, legendgroup=fuel, showlegend=show,
-                        hovertemplate=f"{fuel}: %{{customdata:.0f}} MW<extra></extra>",
-                        customdata=pos,
-                    ), row=row, col=col)
-                if neg.any():
-                    show_neg = (fuel not in legend_shown or not pos.any()) and show
-                    fig.add_trace(go.Scatter(
-                        x=x, y=neg / 1000, mode="lines",
-                        stackgroup=f"{stack_id}-neg",
-                        line=dict(width=0.3, color=color),
-                        fillcolor=color,
-                        name=fuel, legendgroup=fuel, showlegend=show_neg,
-                        hovertemplate=f"{fuel}: %{{customdata:.0f}} MW<extra></extra>",
-                        customdata=neg,
-                    ), row=row, col=col)
-            else:
-                fig.add_trace(go.Scatter(
-                    x=x, y=values / 1000, mode="lines",
-                    stackgroup=f"{stack_id}-pos",
-                    line=dict(width=0.3, color=color),
-                    fillcolor=color,
-                    name=fuel, legendgroup=fuel, showlegend=show,
-                    hovertemplate=f"{fuel}: %{{customdata:.0f}} MW<extra></extra>",
-                    customdata=values,
-                ), row=row, col=col)
-
-    add_area(ty_data, row=1, col=1, stack_id="ty")
-    add_area(ly_data, row=1, col=2, stack_id="ly")
-
-    # Price comparison — TY vs LY (both demand-weighted) + average dashed lines
-    times_ly = ly_data.index.tolist()
-    ty_price_vals = ty_prices.reindex(times).fillna(method="ffill").values
-    ly_price_vals = ly_prices.reindex(times_ly).fillna(method="ffill").values
-    ty_avg = float(np.nanmean(ty_price_vals)) if len(ty_price_vals) else 0
-    ly_avg = float(np.nanmean(ly_price_vals)) if len(ly_price_vals) else 0
-    fig.add_trace(go.Scatter(
-        x=list(range(len(times))), y=ty_price_vals,
-        mode="lines+markers", name=f"This year (avg ${ty_avg:.0f})",
-        line=dict(color="#205EA6", width=2.5),
-        marker=dict(size=6),
-        showlegend=True, legendgroup="price-ty",
-        hovertemplate="This year: $%{y:.0f}/MWh<extra></extra>",
-    ), row=2, col=1)
-    fig.add_trace(go.Scatter(
-        x=list(range(len(times_ly))), y=ly_price_vals,
-        mode="lines+markers", name=f"Prior year (avg ${ly_avg:.0f})",
-        line=dict(color="#A02F6F", width=2.5, dash="dash"),
-        marker=dict(size=6),
-        showlegend=True, legendgroup="price-ly",
-        hovertemplate="Prior year: $%{y:.0f}/MWh<extra></extra>",
-    ), row=2, col=1)
-    # Average reference lines through the peak window — value-annotated below.
-    # NB: the actual add_annotation calls happen AFTER the layout block,
-    # because update_annotations(font=...) there clobbers every annotation's
-    # font settings if we add them first.
-    fig.add_hline(y=ty_avg, line=dict(color="#205EA6", width=1, dash="dot"),
-                  opacity=0.7, row=2, col=1)
-    fig.add_hline(y=ly_avg, line=dict(color="#A02F6F", width=1, dash="dot"),
-                  opacity=0.7, row=2, col=1)
-
-    # Waterfall — average MW change per fuel
-    fuels_present = [f for f in EP_FUEL_ORDER
-                     if f in ty_data.columns or f in ly_data.columns]
-    fuel_labels = []
-    fuel_deltas = []
-    # NB: use distinct local names — earlier in this function `ty_avg`/`ly_avg`
-    # hold the period-average *prices* used by the avg-price annotations below.
-    # Shadowing them here caused the labels to display the last fuel's mean MW.
-    for fuel in fuels_present:
-        ty_fuel_mw = ty_data[fuel].mean() if fuel in ty_data.columns else 0
-        ly_fuel_mw = ly_data[fuel].mean() if fuel in ly_data.columns else 0
-        delta = ty_fuel_mw - ly_fuel_mw
-        if abs(delta) < 1:  # < 1 MW change, suppress
-            continue
-        fuel_labels.append(fuel)
-        fuel_deltas.append(delta)
-    measures = ["relative"] * len(fuel_deltas) + ["total"]
-    fuel_labels.append("Net change")
-    fuel_deltas.append(sum(fuel_deltas))
-    fig.add_trace(go.Waterfall(
-        x=fuel_labels, y=fuel_deltas, measure=measures,
-        increasing=dict(marker=dict(color="#66800B")),
-        decreasing=dict(marker=dict(color="#AF3029")),
-        totals=dict(marker=dict(color="#5E409D")),
-        textposition="outside",
-        text=[f"{int(round(v)):+,d}" for v in fuel_deltas],
-        cliponaxis=False,
-        hovertemplate="%{x}: %{y:+,.0f} MW<extra></extra>",
-        showlegend=False,
-    ), row=2, col=2)
-    # Compute the running cumulative range so we can give the y-axis enough
-    # headroom for the outside text labels. Without this the +X labels above
-    # the tallest bars crowd the subplot title.
-    running = 0.0
-    cum_max = 0.0
-    cum_min = 0.0
-    for v in fuel_deltas[:-1]:        # exclude the explicit "total" entry
-        running += v
-        cum_max = max(cum_max, running)
-        cum_min = min(cum_min, running)
-    cum_max = max(cum_max, fuel_deltas[-1])
-    cum_min = min(cum_min, fuel_deltas[-1])
-    pad = max(abs(cum_max), abs(cum_min)) * 0.25
-    wf_y_range = [cum_min - pad, cum_max + pad]
-
-    fig.update_layout(
-        paper_bgcolor=PAPER, plot_bgcolor=PAPER,
-        height=820, margin=dict(l=48, r=12, t=50, b=72),
-        legend=dict(orientation="h", yanchor="top", y=-0.05,
-                    xanchor="center", x=0.5, font=dict(size=10),
-                    bgcolor=PAPER),
-    )
-    fig.update_annotations(font=dict(size=12, color=INK))
-
-    # Format axes
-    tick_positions = list(range(len(times)))
-    tick_labels = times  # "17:00", "17:30", ..., "21:30"
-    for r in (1, 2):
-        if r == 1:
-            for c in (1, 2):
-                fig.update_xaxes(showgrid=False, tickfont=dict(size=10, color=MUTED),
-                                 tickmode="array", tickvals=tick_positions, ticktext=tick_labels,
-                                 row=r, col=c)
-                fig.update_yaxes(showgrid=False, tickfont=dict(size=10, color=MUTED),
-                                 title=dict(text="GW", font=dict(size=10, color=MUTED)),
-                                 range=[0, y_cap_gw], row=r, col=c)
-    fig.update_xaxes(showgrid=False, tickfont=dict(size=10, color=MUTED),
-                     tickmode="array", tickvals=tick_positions, ticktext=tick_labels,
-                     row=2, col=1)
-    fig.update_yaxes(showgrid=False, tickfont=dict(size=10, color=MUTED),
-                     title=dict(text="$/MWh", font=dict(size=10, color=MUTED)),
-                     row=2, col=1)
-    fig.update_xaxes(showgrid=False, tickfont=dict(size=10, color=MUTED),
-                     row=2, col=2)
-    fig.update_yaxes(showgrid=False, tickfont=dict(size=10, color=MUTED),
-                     title=dict(text="MW change", font=dict(size=10, color=MUTED)),
-                     zeroline=True, zerolinecolor=BORDER, zerolinewidth=1,
-                     range=wf_y_range,
-                     row=2, col=2)
-
-    # Add the avg-price labels NOW (after update_annotations) so their custom
-    # colours survive. Use data coords + row/col so Plotly resolves the right
-    # subplot. Production's matplotlib version puts the label at the last
-    # x-position with a small y offset so it sits ON the dashed reference line.
-    last_x = len(times) - 1
-    fig.add_annotation(
-        text=f"This year avg ${ty_avg:.0f}",
-        x=last_x, y=ty_avg,
-        xanchor="right", yanchor="top",   # below the TY line
-        font=dict(color="#205EA6", size=11, family=PLOTLY_FONT["family"]),
-        bgcolor=PAPER, showarrow=False,
-        row=2, col=1,
-    )
-    fig.add_annotation(
-        text=f"Prior year avg ${ly_avg:.0f}",
-        x=last_x, y=ly_avg,
-        xanchor="right", yanchor="bottom",  # above the LY line
-        font=dict(color="#A02F6F", size=11, family=PLOTLY_FONT["family"]),
-        bgcolor=PAPER, showarrow=False,
-        row=2, col=1,
-    )
-
-    title = f"Evening peak (17:00–22:00) · {rd} · {period_days} days"
-    div_id = f"plot-ep-{int(datetime.now().timestamp() * 1000)}"
-    fig_json = _plot_json(fig)
-
-    # ---- Second card: 100% stacked bar — one bar per period ---------------
-    # Aggregate the whole peak window into a single number per fuel per period,
-    # then express as % of positive-only total. Two bars side-by-side gives a
-    # cleaner at-a-glance comparison than two stacked-area charts.
-    def _fuel_pct(data_df):
-        pos = {f: float(data_df[f].clip(lower=0).mean())
-               for f in EP_FUEL_ORDER if f in data_df.columns}
-        tot = sum(pos.values())
-        return {f: (v / tot * 100 if tot > 0 else 0) for f, v in pos.items()}
-
-    ty_pct = _fuel_pct(ty_data)
-    ly_pct = _fuel_pct(ly_data)
-    pct_categories = ["This year", "Prior year"]
-
-    pct_fig = go.Figure()
-    for fuel in EP_FUEL_ORDER:
-        ty_v = ty_pct.get(fuel, 0)
-        ly_v = ly_pct.get(fuel, 0)
-        if ty_v == 0 and ly_v == 0:
-            continue
-        color = EP_FUEL_COLORS.get(fuel, MUTED)
-        # Label segment with % when it's wide enough to fit; otherwise leave blank
-        # and let the hover/legend identify it.
-        pct_fig.add_trace(go.Bar(
-            x=pct_categories, y=[ty_v, ly_v],
-            name=fuel,
-            marker=dict(color=color),
-            text=[(f"{ty_v:.0f}%" if ty_v >= 3 else ""),
-                  (f"{ly_v:.0f}%" if ly_v >= 3 else "")],
-            textposition="inside",
-            insidetextanchor="middle",
-            textfont=dict(color="white", size=11),
-            hovertemplate=f"{fuel}: %{{y:.1f}}%<extra></extra>",
-        ))
-
-    pct_fig.update_layout(
-        barmode="stack",
-        bargap=0.55,
-        paper_bgcolor=PAPER, plot_bgcolor=PAPER,
-        height=400, margin=dict(l=48, r=12, t=12, b=44),
-        legend=dict(orientation="h", yanchor="top", y=-0.06,
-                    xanchor="center", x=0.5, font=dict(size=10),
-                    bgcolor=PAPER),
-        xaxis=dict(showgrid=False, tickfont=dict(size=13, color=INK)),
-        yaxis=dict(showgrid=False, tickfont=dict(size=10, color=MUTED),
-                   range=[0, 100], ticksuffix="%",
-                   title=dict(text="% of generation",
-                              font=dict(size=10, color=MUTED))),
-    )
-    pct_div = f"plot-eppct-{int(datetime.now().timestamp() * 1000)}-2"
-    pct_json = _plot_json(pct_fig)
-
-    return (
-        '<div class="prices-stack">'
-        + '<div class="card">'
-        + _card_h3(title)
-        + f'<div id="{div_id}" style="height:820px"></div>'
-        + f'<script>(function(){{var f={fig_json};'
-        f'Plotly.newPlot("{div_id}",f.data,f.layout,{PLOTLY_CFG});}})();</script>'
-        + f'<p style="color:{MUTED};font-size:11px;margin:8px 14px 0;line-height:1.5">'
-        + 'Top: average MW per fuel for each 30-min interval of the evening peak window. '
-        + 'Bottom left: demand-weighted price by time of day (this year vs the same window '
-        + 'one year ago, with dashed average-reference lines). Bottom right: change in '
-        + 'average MW per fuel (positive = more this year). All averages over the selected '
-        + 'number of days.'
-        + '</p>'
-        + _attribution()
-        + '</div>'
-        + '<div class="card">'
-        + _card_h3(f"% composition · this year vs prior year")
-        + f'<div id="{pct_div}" style="height:400px"></div>'
-        + f'<script>(function(){{var f={pct_json};'
-        f'Plotly.newPlot("{pct_div}",f.data,f.layout,{PLOTLY_CFG});}})();</script>'
-        + f'<p style="color:{MUTED};font-size:11px;margin:8px 14px 0;line-height:1.5">'
-        + 'Each bar sums to 100% of positive generation across the whole evening peak '
-        + 'window. Segments labelled in-place when wide enough; hover for exact values.'
-        + '</p>'
-        + _attribution()
-        + '</div>'
-        + '</div>'
-    )
+# /evening-peak was retired in favour of Prices > Year on year (evening block).
+# The API router for the iPhone app is separate and unchanged.
+_YOY_REGIONS = {"NEM", "NSW1", "QLD1", "VIC1", "SA1", "TAS1"}
 
 
 @app.get("/evening-peak", response_class=HTMLResponse)
-def evening_peak_page(request: Request,
-                      region: str = "NEM",
-                      range: str = "30d",
-                      start: str | None = None,
-                      end: str | None = None) -> HTMLResponse:
-    if region not in EVENING_PEAK_REGION_LIST:
-        region = "NEM"
-    valid_ranges = {slug for slug, _ in RANGE_OPTIONS} | {"custom"}
-    if range not in valid_ranges:
-        range = "30d"
-
-    base_params = {"region": region, "range": range}
-    if start: base_params["start"] = start
-    if end:   base_params["end"] = end
-    base_url = "/evening-peak"
-    selectors = _render_selector_strip(
-        _render_region_pills(base_url, region,
-                             {k: v for k, v in base_params.items() if k != "region"},
-                             regions=EVENING_PEAK_REGION_LIST),
-        _render_range_pills(base_url, range,
-                            {k: v for k, v in base_params.items()
-                             if k not in ("range", "start", "end")},
-                            start=start or "", end=end or ""),
-    )
-    content = _evening_peak_content(region, range, start, end)
-    body = _render_tab_body("", selectors + content)
-    if _is_htmx(request):
-        return HTMLResponse(body)
-    return HTMLResponse(_render_shell(body))
+def evening_peak_redirect(region: str = "") -> RedirectResponse:
+    params = {"block": "evening"}
+    if region in _YOY_REGIONS:
+        params["region"] = region
+    return RedirectResponse(url=_build_url("/prices/yoy", **params))
 
 
 # ----------------------------------------------------------------------------
@@ -8393,7 +8027,7 @@ def _make_flat_route(slug: str, label: str):
 
 
 for _slug, _label, _subs in TABS:
-    if _slug in ("today", "prices", "generation-mix", "evening-peak",
+    if _slug in ("today", "prices", "generation-mix",
                  "gas", "generators", "futures", "batteries",
                  "curtailment", "demand") or _subs:
         continue

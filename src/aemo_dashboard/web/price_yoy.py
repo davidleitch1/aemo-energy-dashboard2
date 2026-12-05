@@ -40,12 +40,12 @@ RANGES = [("7d", "7D"), ("30d", "30D"), ("90d", "90D"), ("qtd", "QTD"),
 BLOCKS = [("all", "All day"), ("overnight", "Overnight"),
           ("morning", "Morning"), ("solar", "Solar hours"),
           ("evening", "Evening")]
-BLOCK_HOURS = {"overnight": (22, 6), "morning": (6, 9), "solar": (9, 15),
-               "evening": (15, 22)}
+BLOCK_HOURS = {"overnight": (22, 6), "morning": (6, 9), "solar": (9, 17),
+               "evening": (17, 22)}
 BLOCK_LABELS = {"all": "all day", "overnight": "overnight (22:00–06:00)",
                 "morning": "morning (06:00–09:00)",
-                "solar": "solar hours (09:00–15:00)",
-                "evening": "evening (15:00–22:00)"}
+                "solar": "solar hours (09:00–17:00)",
+                "evening": "evening (17:00–22:00)"}
 FUELS = [("coal", "Coal"), ("gas", "Gas"), ("hydro", "Hydro"),
          ("battery", "Battery")]
 FUEL_DUID_TYPES = {"coal": ("Coal",), "gas": ("CCGT", "OCGT", "Gas other"),
@@ -106,12 +106,38 @@ def block_hours(block: str) -> list[int]:
     return sorted({int(x - 0.5) for x in block_slots(block)})
 
 
-def windows(range_slug: str, now: pd.Timestamp | None = None):
-    """((s, e), (ps, pe), label); adds quarter-to-date to demand_tod's set."""
+def _now() -> pd.Timestamp:
+    return pd.Timestamp(datetime.now(demand_tod.NEM_TZ).replace(tzinfo=None))
+
+
+def custom_window(start, end, now: pd.Timestamp | None = None):
+    """(s, e) for a custom range, or None when the dates are missing,
+    malformed, reversed, start in the future, or span over 366 days. The
+    window runs from start 00:00 to the day after end 00:00, capped at now."""
+    now = now if now is not None else _now()
+    try:
+        s = pd.Timestamp(datetime.strptime(str(start), "%Y-%m-%d"))
+        d_end = pd.Timestamp(datetime.strptime(str(end), "%Y-%m-%d"))
+    except (ValueError, TypeError):
+        return None
+    if d_end < s or (d_end - s).days + 1 > 366 or s >= now:
+        return None
+    return s, min(d_end + pd.Timedelta(days=1), now)
+
+
+def windows(range_slug: str, now: pd.Timestamp | None = None,
+            start=None, end=None):
+    """((s, e), (ps, pe), label); adds quarter-to-date and custom to
+    demand_tod's set. An unusable custom range falls back to 30 days."""
+    if range_slug == "custom":
+        w = custom_window(start, end, now)
+        if w is None:
+            return demand_tod.windows("30d", now)
+        wk = pd.Timedelta(weeks=52)
+        return w, (w[0] - wk, w[1] - wk), "custom range"
     if range_slug != "qtd":
         return demand_tod.windows(range_slug, now)
-    now = now if now is not None else pd.Timestamp(
-        datetime.now(demand_tod.NEM_TZ).replace(tzinfo=None))
+    now = now if now is not None else _now()
     s = pd.Timestamp(year=now.year, month=3 * ((now.month - 1) // 3) + 1,
                      day=1)
     wk = pd.Timedelta(weeks=52)
@@ -459,11 +485,12 @@ def summary_table(cur: dict, pri: dict) -> str:
     return f'<table class="summ">{head}{body}</table>'
 
 
-def content_html(region: str, range_slug: str, block: str, fuel: str) -> str:
-    (s, e), (ps, pe), range_label = windows(range_slug)
+def content_html(region: str, range_slug: str, block: str, fuel: str,
+                 start: str = "", end: str = "") -> str:
+    (s, e), (ps, pe), range_label = windows(range_slug, None, start, end)
     rlabel = REGION_LABELS.get(region, region)
     blabel = BLOCK_LABELS[block]
-    dates = date_span(s, e)
+    dates = date_span(s, e - pd.Timedelta(seconds=1))
     with ThreadPoolExecutor(max_workers=6) as ex:
         f_prof = [ex.submit(load_price_profile, region, a, b)
                   for a, b in ((s, e), (ps, pe))]

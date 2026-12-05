@@ -29,8 +29,9 @@ def test_block_slots_counts_and_edges():
     assert 22.5 in o and 24.0 in o and 0.5 in o and 6.0 in o
     assert 6.5 not in o and 22.0 not in o
     s = price_yoy.block_slots("solar")
-    assert len(s) == 12 and min(s) == 9.5 and max(s) == 15.0
-    assert len(price_yoy.block_slots("evening")) == 14
+    assert len(s) == 16 and min(s) == 9.5 and max(s) == 17.0
+    e = price_yoy.block_slots("evening")
+    assert len(e) == 10 and min(e) == 17.5 and max(e) == 22.0
     assert len(price_yoy.block_slots("morning")) == 6
 
 
@@ -138,3 +139,58 @@ def test_other_prices_subtabs(client, sub):
     r = client.get(f"/prices/{sub}")
     assert r.status_code == 200
     assert 'href="/prices/yoy' in r.text
+
+
+def test_custom_window():
+    now = pd.Timestamp("2026-12-05 12:30")
+    (s, e), (ps, pe), _ = price_yoy.windows("custom", now, "2026-10-01",
+                                            "2026-12-03")
+    assert s == pd.Timestamp("2026-10-01") and e == pd.Timestamp("2026-12-04")
+    wk = pd.Timedelta(weeks=52)
+    assert ps == s - wk and pe == e - wk
+    # capped at now
+    (s, e), _, _ = price_yoy.windows("custom", now, "2026-12-01", "2026-12-05")
+    assert e == now
+
+
+@pytest.mark.parametrize("start,end", [
+    (None, None), ("2026-10-01", None), ("junk", "2026-10-02"),
+    ("2026-10-05", "2026-10-01"), ("2025-01-01", "2026-12-01"),
+    ("2027-01-01", "2027-01-05")])
+def test_custom_window_falls_back(start, end):
+    now = pd.Timestamp("2026-12-05 12:30")
+    assert price_yoy.custom_window(start, end, now) is None
+    (s, e), _, label = price_yoy.windows("custom", now, start, end)
+    assert s == now - pd.Timedelta(days=30) and e == now
+
+
+def test_yoy_custom_route(client):
+    r = client.get("/prices/yoy?range=custom&start=2026-10-01&end=2026-11-30"
+                   "&region=NSW1")
+    assert r.status_code == 200
+    assert r.text.count("Plotly.newPlot") == 3
+    assert "1 Oct" in r.text
+    assert re.search(r'class="pill active"[^>]*hx-get="[^"]*range=custom', r.text)
+    assert "start=2026-10-01" in r.text      # carried by block/fuel pills
+
+
+def test_yoy_custom_invalid_falls_back(client):
+    r = client.get("/prices/yoy?range=custom&start=2026-11-30&end=2026-10-01")
+    assert r.status_code == 200
+    assert re.search(r'class="pill active"[^>]*hx-get="[^"]*range=30d', r.text)
+
+
+def test_evening_peak_redirects(client):
+    r = client.get("/evening-peak", follow_redirects=False)
+    assert r.status_code == 307
+    assert r.headers["location"] == "/prices/yoy?block=evening"
+    r = client.get("/evening-peak?region=NSW1", follow_redirects=False)
+    assert r.headers["location"] == "/prices/yoy?block=evening&region=NSW1"
+    r = client.get("/evening-peak?region=XX", follow_redirects=False)
+    assert r.headers["location"] == "/prices/yoy?block=evening"
+    r = client.get("/evening-peak", headers={"HX-Request": "true"})
+    assert r.status_code == 200 and "pyoy" in r.text
+
+
+def test_evening_peak_tab_removed(client):
+    assert 'href="/evening-peak"' not in client.get("/prices").text
