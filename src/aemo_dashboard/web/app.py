@@ -140,7 +140,7 @@ app = FastAPI(title="NEM Today mockup")
 
 try:                       # tests import aemo_dashboard.web.app
     from . import pasa_data, pasa_transmission
-    from . import battery_tod, demand_tod, network
+    from . import battery_tod, demand_tod, network, price_yoy
     from . import chart_export
 except ImportError:        # uvicorn runs `app:app` from this directory
     import pasa_data
@@ -148,6 +148,7 @@ except ImportError:        # uvicorn runs `app:app` from this directory
     import battery_tod
     import demand_tod
     import network
+    import price_yoy
     import chart_export
 
 
@@ -187,7 +188,8 @@ TABS = [
     ("evening-peak",     "Evening peak",     []),
     ("prices",           "Prices",           [("analysis", "Price Analysis"),
                                               ("bands",    "Price Bands"),
-                                              ("compare",  "Period Compare")]),
+                                              ("compare",  "Period Compare"),
+                                              ("yoy",      "Year on year")]),
     ("demand",           "Demand",           []),
     ("batteries",        "Batteries",        [("fleet", "Fleet"),
                                               ("tod",   "Time of day")]),  # moved
@@ -691,7 +693,7 @@ def _render_shell(body_html: str) -> str:
   <script src="https://unpkg.com/tabulator-tables@6.3.1/dist/js/tabulator.min.js"></script>
   <style>{SHELL_CSS}</style>
   <style>{PIVOT_TABULATOR_CSS}</style>
-  <style>{battery_tod.CSS}{demand_tod.CSS}{network.CSS}</style>
+  <style>{battery_tod.CSS}{demand_tod.CSS}{network.CSS}{price_yoy.CSS}</style>
   <!-- Privacy-friendly analytics by Plausible -->
   <script async src="https://plausible.io/js/pa-SHRLe35GBBWYcyXSqR7pc.js"></script>
   <script>
@@ -2136,6 +2138,43 @@ def _render_compare_selectors(base_url, region, period, cmp_mode,
                              {k: v for k, v in base_params.items() if k != "cmp"}),
         _render_compare_dates(base_url, region, period, cmp_mode, pstart, cstart),
     )
+
+
+@app.get("/prices/yoy", response_class=HTMLResponse)
+def prices_yoy(request: Request, region: str = "NEM", range: str = "30d",
+               block: str = "all", fuel: str = "") -> HTMLResponse:
+    """Prices, year on year (price_yoy module)."""
+    if region not in dict(price_yoy.REGIONS):
+        region = "NEM"
+    if range not in dict(price_yoy.RANGES):
+        range = "30d"
+    if block not in dict(price_yoy.BLOCKS):
+        block = "all"
+    fuel_param = fuel if fuel in dict(price_yoy.FUELS) else ""
+    fuel_eff = fuel_param or price_yoy.default_fuel(region)
+    base = "/prices/yoy"
+    cur = {"region": region, "range": range, "block": block,
+           "fuel": fuel_param}
+
+    def others(key):
+        return {k: v for k, v in cur.items() if k != key}
+
+    selectors = _render_selector_strip(
+        _render_region_pills(base, region, others("region"),
+                             regions=[r for r, _ in price_yoy.REGIONS]),
+        _render_choice_pills("Range", price_yoy.RANGES, range, base,
+                             others("range"), "range"),
+        _render_choice_pills("Time of day", price_yoy.BLOCKS, block, base,
+                             others("block"), "block"),
+        _render_choice_pills("Offers from", price_yoy.FUELS, fuel_eff, base,
+                             others("fuel"), "fuel"))
+    _, subtabs = TAB_LOOKUP["prices"]
+    subtab_html = _render_subtab_nav("prices", subtabs, "yoy")
+    content = price_yoy.content_html(region, range, block, fuel_eff)
+    body = _render_tab_body(subtab_html, selectors + content)
+    if _is_htmx(request):
+        return HTMLResponse(body)
+    return HTMLResponse(_render_shell(body))
 
 
 @app.get("/prices/compare", response_class=HTMLResponse)
