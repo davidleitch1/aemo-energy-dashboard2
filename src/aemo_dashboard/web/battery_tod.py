@@ -46,6 +46,8 @@ CSS = """
 
 MAINLAND = ("NSW1", "QLD1", "VIC1", "SA1", "TAS1")
 MIN_VOLUME_SHARE = 0.10   # hide a slot's price below 10% of that side's peak MW
+PRICE_CAP = 300           # $/MWh; plotted prices count anything above this as this
+MIN_ACTIVE_DAYS = 0.5      # hide a slot's price if that side ran on fewer than half the days
 
 # Flexoki Light
 PAPER, INK, MUTED, BORDER = "#FFFCF0", "#100F0F", "#878580", "#E6E4D9"
@@ -102,24 +104,38 @@ def load_profile(region: str, s_ts: pd.Timestamp, e_ts: pd.Timestamp
                    SUM(GREATEST(mw, 0))          AS dis,
                    SUM(GREATEST(-mw, 0))         AS chg,
                    SUM(GREATEST(mw, 0)  * p.rrp) AS dis_val,
-                   SUM(GREATEST(-mw, 0) * p.rrp) AS chg_val
+                   SUM(GREATEST(-mw, 0) * p.rrp) AS chg_val,
+                   SUM(GREATEST(mw, 0)  * LEAST(p.rrp, {PRICE_CAP})) AS dis_val_cap,
+                   SUM(GREATEST(-mw, 0) * LEAST(p.rrp, {PRICE_CAP})) AS chg_val_cap
               FROM g JOIN prices30 p
                 ON p.settlementdate = g.ts AND p.regionid = g.region
              GROUP BY g.ts
-        )
+        ),
+        slot_avg AS (
+            SELECT strftime(ts, '%H:%M') AS slot, AVG(dis) AS d, AVG(chg) AS c
+              FROM per GROUP BY 1
+        ),
+        peak AS (SELECT MAX(d) AS dis_peak, MAX(c) AS chg_peak FROM slot_avg)
         SELECT strftime(ts, '%H:%M') AS slot,
                AVG(dis) AS dis_mw, AVG(chg) AS chg_mw,
+               -- share of days on which the side ran at a material level
+               AVG((dis >= {MIN_VOLUME_SHARE} * peak.dis_peak)::INT) AS dis_active,
+               AVG((chg >= {MIN_VOLUME_SHARE} * peak.chg_peak)::INT) AS chg_active,
                SUM(dis) * 0.5 AS dis_mwh, SUM(chg) * 0.5 AS chg_mwh,
                SUM(dis_val) * 0.5 AS dis_val, SUM(chg_val) * 0.5 AS chg_val,
+               SUM(dis_val_cap) * 0.5 AS dis_val_cap,
+               SUM(chg_val_cap) * 0.5 AS chg_val_cap,
                COUNT(*) AS n_days
-          FROM per GROUP BY slot
+          FROM per, peak GROUP BY slot
     """, [s_ts, e_ts])
 
     if region == "NEM":
         spot = q(f"""
             WITH nem AS (
                 SELECT p.settlementdate AS ts,
-                       SUM(p.rrp * d.demand) / NULLIF(SUM(d.demand), 0) AS rrp
+                       SUM(p.rrp * d.demand) / NULLIF(SUM(d.demand), 0) AS rrp,
+                       SUM(LEAST(p.rrp, {PRICE_CAP}) * d.demand)
+                           / NULLIF(SUM(d.demand), 0) AS rrp_cap
                   FROM prices30 p JOIN demand30 d
                     ON p.settlementdate = d.settlementdate
                    AND p.regionid = d.regionid
@@ -127,12 +143,14 @@ def load_profile(region: str, s_ts: pd.Timestamp, e_ts: pd.Timestamp
                    AND p.settlementdate >= ? AND p.settlementdate < ?
                  GROUP BY p.settlementdate
             )
-            SELECT strftime(ts, '%H:%M') AS slot, AVG(rrp) AS spot
+            SELECT strftime(ts, '%H:%M') AS slot, AVG(rrp) AS spot,
+                   AVG(rrp_cap) AS spot_plot
               FROM nem WHERE rrp IS NOT NULL GROUP BY slot
         """, [s_ts, e_ts])
     else:
         spot = q(f"""
-            SELECT strftime(settlementdate, '%H:%M') AS slot, AVG(rrp) AS spot
+            SELECT strftime(settlementdate, '%H:%M') AS slot, AVG(rrp) AS spot,
+                   AVG(LEAST(rrp, {PRICE_CAP})) AS spot_plot
               FROM prices30
              WHERE regionid = '{region}'
                AND settlementdate >= ? AND settlementdate < ?
@@ -147,14 +165,27 @@ def load_profile(region: str, s_ts: pd.Timestamp, e_ts: pd.Timestamp
     df["x"] = hm[0] + hm[1] / 60
     df.loc[df["x"] == 0, "x"] = 24.0
     df = df.sort_values("x").reset_index(drop=True)
-    df["dis_px"] = df["dis_val"] / df["dis_mwh"].where(df["dis_mwh"] > 0)
-    df["chg_px"] = df["chg_val"] / df["chg_mwh"].where(df["chg_mwh"] > 0)
-    # Plotted price only where that side's volume is material: a 60 MW
-    # discharge sliver at 15:00 that catches a spike otherwise sets the axis.
+    return add_prices(df)
+
+
+def add_prices(df: pd.DataFrame) -> pd.DataFrame:
+    """Volume-weighted prices per slot. dis_px / chg_px use every dollar and
+    feed the tiles. dis_px_plot / chg_px_plot are what the chart draws: prices
+    above PRICE_CAP counted as PRICE_CAP, and left off where that side runs
+    below MIN_VOLUME_SHARE of its peak MW or was active on fewer than
+    MIN_ACTIVE_DAYS of the days. The last rule matters most: batteries
+    discharge in the late afternoon only on dear days, so the average price
+    for that half hour is an average over a self-selected few days and shows
+    as a spike in the line."""
+    df = df.copy()
     for side in ("dis", "chg"):
+        mwh = df[f"{side}_mwh"].where(df[f"{side}_mwh"] > 0)
+        df[f"{side}_px"] = df[f"{side}_val"] / mwh
         mw = df[f"{side}_mw"]
-        df[f"{side}_px_plot"] = df[f"{side}_px"].where(
-            mw >= MIN_VOLUME_SHARE * mw.max())
+        keep = mw >= MIN_VOLUME_SHARE * mw.max()
+        if f"{side}_active" in df:
+            keep &= df[f"{side}_active"] >= MIN_ACTIVE_DAYS
+        df[f"{side}_px_plot"] = (df[f"{side}_val_cap"] / mwh).where(keep)
     return df
 
 
@@ -174,7 +205,8 @@ def _hhmm(x: float) -> str:
     return f"{int(x):02d}:{int(round((x % 1) * 60)):02d}"
 
 
-def build_figure(df: pd.DataFrame, region_label: str) -> go.Figure:
+def build_figure(df: pd.DataFrame, region_label: str,
+                 title: str | None = None) -> go.Figure:
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     span = [f"{_hhmm(x - 0.5)}–{_hhmm(x)}" for x in df["x"]]
 
@@ -194,8 +226,9 @@ def build_figure(df: pd.DataFrame, region_label: str) -> go.Figure:
     for col, name, color, dash in [
         ("dis_px_plot", "Discharge $/MWh", DISCHARGE_PRICE_COLOR, "solid"),
         ("chg_px_plot", "Charge $/MWh", CHARGE_PRICE_COLOR, "solid"),
-        ("spot", "Spot $/MWh" + (" (demand-wtd)" if region_label == "NEM"
-                                 else ""), SPOT_COLOR, "dot"),
+        ("spot_plot" if "spot_plot" in df else "spot",
+         "Spot $/MWh" + (" (demand-wtd)" if region_label == "NEM" else ""),
+         SPOT_COLOR, "dot"),
     ]:
         fig.add_trace(go.Scatter(
             x=df["x"], y=df[col], name=name, mode="lines",
@@ -211,11 +244,14 @@ def build_figure(df: pd.DataFrame, region_label: str) -> go.Figure:
         paper_bgcolor=PAPER, plot_bgcolor=PAPER,
         font=dict(family="Inter, -apple-system, sans-serif", size=12,
                   color=INK),
-        height=520, margin=dict(l=64, r=64, t=16, b=40),
+        height=520, margin=dict(l=64, r=64, t=84 if title else 16, b=40),
         hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0,
+        legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0,
                     font=dict(size=11), bgcolor="rgba(0,0,0,0)"),
     )
+    if title:      # carried into the article download, which has no page heading
+        fig.update_layout(title=dict(text=title, x=0.01, xanchor="left",
+                                     font=dict(size=14, color=INK)))
     fig.update_xaxes(
         range=[0, 24.25], tickvals=list(range(0, 25, 3)),
         ticktext=[f"{h:02d}:00" for h in range(0, 25, 3)],
@@ -272,7 +308,14 @@ def _content_body(region: str, range_slug: str) -> str:
     ]
     strip = "".join(f'<div class="tile"><div class="k">{k}</div>'
                     f'<div class="v">{v}</div></div>' for k, v in tiles)
-    fig_json = build_figure(df, region_label).to_json()
+    d0, d1 = s_ts, e_ts - pd.Timedelta(minutes=1)
+    span = (f"{d0.day} {d0.strftime('%b')}–{d1.day} {d1.strftime('%b %Y')}"
+            if d0.year == d1.year else
+            f"{d0.day} {d0.strftime('%b %Y')}–{d1.day} {d1.strftime('%b %Y')}")
+    title = (f"{region_label} grid batteries by time of day, {span}: charge, "
+             f"discharge and prices (prices above ${PRICE_CAP} counted as "
+             f"${PRICE_CAP})")
+    fig_json = build_figure(df, region_label, title).to_json()
     cfg = json.dumps({"displaylogo": False, "responsive": True})
     first, last = s_ts.strftime("%-d %b %Y"), e_ts.strftime("%-d %b %Y %H:%M")
     return (
@@ -287,8 +330,10 @@ def _content_body(region: str, range_slug: str) -> str:
         f'Discharge ÷ charge is energy out over energy in at the meter, not '
         f'round-trip efficiency of any one unit. Charge and discharge prices '
         f'are left off the chart in half hours where that side runs below '
-        f'{MIN_VOLUME_SHARE:.0%} of its peak MW; the tiles include every '
-        f'MWh.</div>'
+        f'{MIN_VOLUME_SHARE:.0%} of its peak MW or ran on fewer than half '
+        f'the days, and prices on the chart '
+        f'count anything above ${PRICE_CAP} as ${PRICE_CAP}; the tiles '
+        f'include every MWh at its full price.</div>'
     )
 
 

@@ -17,7 +17,8 @@ def test_export_is_transparent_high_res_with_byline():
     assert "CLEAR='rgba(0,0,0,0)'" in js
     assert "layout.paper_bgcolor=CLEAR" in js
     assert "layout.plot_bgcolor=CLEAR" in js
-    assert "scale:3" in js
+    # 3x, but never wider than 2,400 px: WordPress downsizes anything over 2,560
+    assert "MAX_PX=2400" in js and "Math.min(3,MAX_PX/w)" in js
     assert "Visualisation: ITK" in js
 
 

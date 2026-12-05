@@ -5,7 +5,7 @@ chart and screen resolution, which look wrong on the white pages of the
 docx and RenewEconomy versions of an article. This script adds a toolbar
 button to every Plotly chart that downloads the chart as it is on screen
 (zoom, hidden series and all) as a PNG with a transparent canvas at 3x
-scale, with the ITK byline underneath. The on-screen chart is not touched:
+scale (capped at 2,400 px wide), with the ITK byline underneath. The on-screen chart is not touched:
 the export is drawn off-screen from a copy of the layout.
 
 It works by wrapping Plotly.newPlot once in the page shell, so no chart's
@@ -16,7 +16,7 @@ Framework-free; app.py puts it in a <script> right after plotly.js loads.
 JS = r"""
 (function(){
   if(!window.Plotly||Plotly.__itkExport)return;
-  var CLEAR='rgba(0,0,0,0)', MUTED='#6F6E69', EXTRA=26;
+  var CLEAR='rgba(0,0,0,0)', MUTED='#6F6E69', EXTRA=26, MAX_PX=2400;
   var MAP=/^(scattermap|scattermapbox|choroplethmap|choroplethmapbox|densitymap|densitymapbox)$/;
 
   function clone(v){
@@ -64,8 +64,11 @@ JS = r"""
       font:{size:10,color:MUTED}
     }]);
     var name='itk_'+(slug(titleOf(gd.layout))||slug(location.pathname)||'chart')+'_'+stamp();
+    // 3x for sharpness, but no wider than MAX_PX: WordPress (RenewEconomy)
+    // silently downsizes anything over 2,560 px.
+    var scale=Math.max(1,Math.min(3,MAX_PX/w));
     return Plotly.toImage({data:gd.data,layout:layout},
-                          {format:'png',scale:3,width:w,height:h+EXTRA})
+                          {format:'png',scale:scale,width:w,height:h+EXTRA})
       .then(function(url){
         var a=document.createElement('a');
         a.href=url;a.download=name+'.png';
@@ -74,7 +77,7 @@ JS = r"""
       });
   }
 
-  var BUTTON={name:'itkExport',title:'Download for article (transparent PNG, 3x)',
+  var BUTTON={name:'itkExport',title:'Download for article (transparent PNG, up to 2,400 px wide)',
               icon:Plotly.Icons.camera,click:exportFigure};
   function withButton(config,data){
     var c=Object.assign({},config||{});

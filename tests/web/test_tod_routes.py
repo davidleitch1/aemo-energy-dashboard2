@@ -117,3 +117,44 @@ def test_demand_base_toggles_and_carries_params(client):
     assert "pump=0" in url and "region=VIC1" in url
     url = _pill_url(r.text, "+ Battery charging")
     assert "chg=1" in url
+
+
+def test_batteries_tod_chart_has_region_title_and_capped_prices(client):
+    r = client.get("/batteries/tod?region=NSW1&range=30d")
+    assert r.status_code == 200
+    assert "NSW grid batteries by time of day" in r.text
+    assert "counted as $300" in r.text
+
+
+def test_battery_tod_plot_prices_are_capped_and_tiles_are_not():
+    import pandas as pd
+    from aemo_dashboard.web import battery_tod
+    df = pd.DataFrame({"dis_mw": [100.0, 1000.0], "chg_mw": [500.0, 500.0],
+                       "dis_mwh": [50.0, 500.0], "chg_mwh": [250.0, 250.0],
+                       "dis_val": [50 * 2000.0, 500 * 120.0],       # one slot caught a spike
+                       "dis_val_cap": [50 * 250.0, 500 * 120.0],
+                       "chg_val": [250 * 40.0, 250 * 60.0],
+                       "chg_val_cap": [250 * 40.0, 250 * 60.0]})
+    out = battery_tod.add_prices(df)
+    assert out["dis_px"].tolist() == [2000.0, 120.0]            # uncapped, used by the tiles
+    assert out["dis_px_plot"].tolist() == [250.0, 120.0]         # capped, drawn on the chart
+    assert out["chg_px_plot"].tolist() == [40.0, 60.0]
+    # below 10% of that side's peak MW the plotted price is left off
+    df.loc[0, "dis_mw"] = 50.0
+    assert pd.isna(battery_tod.add_prices(df)["dis_px_plot"].iloc[0])
+
+
+def test_battery_tod_price_left_off_when_side_active_on_few_days():
+    import pandas as pd
+    from aemo_dashboard.web import battery_tod
+    df = pd.DataFrame({"dis_mw": [200.0, 1000.0], "chg_mw": [500.0, 500.0],
+                       "dis_mwh": [100.0, 500.0], "chg_mwh": [250.0, 250.0],
+                       "dis_val": [100 * 165.0, 500 * 120.0], "dis_val_cap": [100 * 165.0, 500 * 120.0],
+                       "chg_val": [250 * 40.0, 250 * 60.0], "chg_val_cap": [250 * 40.0, 250 * 60.0],
+                       "dis_active": [0.3, 1.0], "chg_active": [1.0, 0.9]})
+    out = battery_tod.add_prices(df)
+    # 20% of peak MW but discharging on only 30% of days: a price over a
+    # self-selected handful of dear days, so it is not drawn
+    assert pd.isna(out["dis_px_plot"].iloc[0]) and out["dis_px_plot"].iloc[1] == 120.0
+    assert out["chg_px_plot"].tolist() == [40.0, 60.0]
+    assert out["dis_px"].iloc[0] == 165.0                      # tiles still use it
