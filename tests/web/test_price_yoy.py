@@ -194,3 +194,16 @@ def test_evening_peak_redirects(client):
 
 def test_evening_peak_tab_removed(client):
     assert 'href="/evening-peak"' not in client.get("/prices").text
+
+
+def test_price_figure_legend_carries_the_averages():
+    ser = pd.Series([50.0] * 48, index=pd.Index(X, name="x"))
+    fig = price_yoy.price_figure(ser, ser, "all", "t", avgs=(103.94, 66.1))
+    names = [t.name for t in fig.data]
+    assert names == ["This period, average $104", "A year earlier, average $66"]
+    assert fig.layout.legend.font.size == 15
+    # without averages (or with a missing one) the plain labels are kept
+    plain = price_yoy.price_figure(ser, ser, "all", "t")
+    assert [t.name for t in plain.data] == ["This period", "A year earlier"]
+    nan = price_yoy.price_figure(ser, ser, "all", "t", avgs=(float("nan"), 66.1))
+    assert [t.name for t in nan.data] == ["This period", "A year earlier, average $66"]

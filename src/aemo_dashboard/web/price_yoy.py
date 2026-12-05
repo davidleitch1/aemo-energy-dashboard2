@@ -361,17 +361,26 @@ def _shade(fig, block: str):
                       line_width=0, layer="below")
 
 
-def price_figure(cur: pd.Series, pri: pd.Series, block: str, title: str):
+def price_figure(cur: pd.Series, pri: pd.Series, block: str, title: str,
+                 avgs: tuple | None = None):
+    """avgs = (this period, a year earlier) average price over the whole
+    window with prices above $300 counted as $300, the same basis as the
+    lines; shown in the legend labels."""
     fig = go.Figure()
     _shade(fig, block)
-    for ser, name, col, w in [(cur, "This period", THIS, 2.6),
-                              (pri, "A year earlier", PRIOR, 2.2)]:
+
+    def _name(base, v):
+        return base if v is None or pd.isna(v) else f"{base}, average ${v:,.0f}"
+    a_cur, a_pri = avgs if avgs else (None, None)
+    for ser, base, avg, col, w in [(cur, "This period", a_cur, THIS, 2.6),
+                                   (pri, "A year earlier", a_pri, PRIOR, 2.2)]:
         fig.add_trace(go.Scatter(
-            x=ser.index, y=ser.values, mode="lines", name=name,
+            x=ser.index, y=ser.values, mode="lines", name=_name(base, avg),
             line=dict(color=col, width=w),
-            hovertemplate=name + ": $%{y:,.0f}/MWh<extra></extra>"))
+            hovertemplate=base + ": $%{y:,.0f}/MWh<extra></extra>"))
     _layout(fig, title, 460)
-    fig.update_layout(hovermode="x unified")
+    fig.update_layout(hovermode="x unified", legend=dict(font=dict(size=15),
+                                  entrywidth=290, entrywidthmode="pixels"))
     fig.update_xaxes(range=[0, 24], tickvals=list(range(0, 25, 3)),
                      ticktext=[f"{h:02d}:00" for h in range(0, 25, 3)])
     fig.update_yaxes(title=dict(text="$/MWh, capped at $300",
@@ -515,7 +524,8 @@ def content_html(region: str, range_slug: str, block: str, fuel: str,
           f"earlier (prices above $300 counted as $300)")
     d1 = f"pyoy-price-{stamp}"
     parts.append(f'<div class="chart" id="{d1}" style="height:460px"></div>'
-                 + _script(d1, price_figure(prof[0], prof[1], block, t1)))
+                 + _script(d1, price_figure(prof[0], prof[1], block, t1,
+                                          avgs=(summ[0]["cap"], summ[1]["cap"]))))
 
     nm = need_and_met(frm[0], frm[1], block, region)
     t2 = (f"Change in average MW, {blabel}, {rlabel}, {dates} against a "
