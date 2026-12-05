@@ -11,6 +11,7 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **Testing a change before deploy:** run a second uvicorn from the same directory on port 5099, check it at `http://192.168.68.71:5099/...`, then kill it and restart `services:1`.
 - **Collector:** `~/aemo_production/aemo-data-updater` on .71, tmux `services:0`.
 - **Integrity check:** `scripts/weekly_integrity.py` now runs daily at 04:17 over all 12 base tables (5-minute: prices5, scada5, transmission5, bdu5, curtailment_regional5, curtailment5, curtailment_duid5; 30-minute: prices30, scada30, transmission30, demand30, rooftop30; plus `demand30.demand_less_snsg`). It takes the DuckDB lock between collector cycles and does not stop the collector. Sunday emails the full report; other days email only if something was missing. 175 unreachable historic intervals are in `~/aemo_production/logs/integrity_known_gaps.json`. Survey time is NEM time (UTC+10): the host clock is on daylight saving. Detail in SYSTEM.md "Data integrity".
+- **Top-row tabs:** Today, Generation mix, Prices, Demand, Batteries, Futures, Generators, Curtailment, PASA, Network, Gas. Prices subtabs: Price Analysis, Price Bands, Period Compare, Year on year.
 - **Generation mix subtabs:** Yr on yr, Stack, Compare regions, Time of day, Trends, Transmission.
 - **Futures data:** `~/aemo_production/data/futures.csv`, weekly Sunday 00:00 rows, runs to 22 Nov 2026 (326 rows). Update by saving the NEM-Review export in `~/futures_updates/` as `nemreview_raw_<date>.csv.raw`, keeping only its weekly 00:00 rows (drop the trailing part-week row stamped with the export date), and running `~/aemo_production/data/update_futures.py <file>` (merge: union of dates and columns, new wins). **Aug–Oct 2026 exports gave the newest 16 contracts (2029 Q3–2030 Q2) only as daily 17:00 rows** (the 25 Nov export had them in the weekly rows, so check before averaging): average them Mon–Fri into the following Sunday (NEM-Review's own weekly rule, checked exact) — `~/futures_updates/build_futures_update.py` does this. Six mid-week part-week rows from Mar–Jul 2026 remain. The Monday launchd job `com.aemo.update-futures` has not run since 4 May 2026.
 - **duid_mapping:** audited 8 Oct against AEMO sources; weekly refresh (cron Sun 05:10) fills gaps and emails conflicts — first live run 11 Oct. Pump loads carry fuel NULL and are out of all generation totals. **Open:** 14 refresh conflicts to review; stale `tests/api` fixture DB.
@@ -26,10 +27,10 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **DuckDB locking (25 Nov review):** readers never lock (replicas); failures are side writers vs collector on the primaries. Recommendation: writer-side fix now, Quack trial on a copy, adopt Quack after DuckDB 2.0.1/2.0.2; not DuckLake. See 25 Nov (late morning) entry.
 - **Replicas by clone (25 Nov):** `*_readonly.duckdb` are APFS clones of the primaries (aemo-data-updater 3e0d9e6); look for `(clone)` in the collector log. .71 at 511 GB free after cleanup. Bid file sets persist in `data/bid_file_state.json` since 25 Nov 19:03 (a38cfd5), so a restart no longer re-processes the daily bid files; if the file is lost run `scripts/seed_bid_file_state.py --write` before restarting.
 - **Chart export (LIVE 4 Dec ~10:50):** every web-app chart has a "Download for article" toolbar button (camera icon, right end) giving a transparent 3x PNG with the ITK byline (`web/chart_export.py`); map charts excluded. Never put the literal `Plotly.newPlot` in that script (route tests count it).
-- **Prices Year on year subtab (5 Dec, NOT LIVE):** branch `price-yoy`, worktree `~/aemo-redesign-yoy`, test server tmux `yoy_test` port 5099, `/prices/yoy` (`web/price_yoy.py`). Awaiting David's review before merge; see the 5 Dec entry.
+- **Prices Year on year subtab (LIVE 5 Dec ~11:45 AEST):** `/prices/yoy` (`web/price_yoy.py`): price by time of day, what changed (need and met), offers by price band from `bids_readonly.duckdb`; region, range (incl. qtd and custom), time-of-day block and fuel pills. **The Evening peak web tab is retired**; `/evening-peak` redirects to `/prices/yoy?block=evening`. The iPhone API evening-peak router is unchanged.
 - **Open:** whether to relabel Batteries-tab Util % as cycles a day (it is discharge ÷ storage per day × 100).
 
-## 2026-12-05 — Prices: Year on year subtab (branch price-yoy, not merged)
+## 2026-12-05 — Prices: Year on year subtab (live); Evening peak tab retired
 
 **Asked.** A visualisation of why spot prices since October 2026 are above a year earlier, selectable by region with NEM the default, with the article download button. David agreed to drop the Evening peak tab's stacked areas and use prices plus a waterfall, with an offers panel added because a volume waterfall cannot show a bidding change.
 
@@ -43,7 +44,9 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Known.** `range=1y` takes about 8 s (5-minute price and generation queries, not the offers query). Titles are one line and may overflow at phone width. Offer prices are as bid, before loss factors.
 
-**Open.** David's review on 5099 (tmux `yoy_test`, worktree `~/aemo-redesign-yoy`), then merge `price-yoy`, restart `services:1`, kill `yoy_test`, remove the worktree. David's next question: why evening peak prices rose over the last 30 days despite the extra batteries (the battery option in chart 3 is the starting point).
+**Live.** David reviewed on 5099 and asked to merge. Fast-forwarded `web-dashboard-redesign` to f62473c, restarted `services:1` about 11:45 AEST (old processes gone, launch line from `restart_dashboards.sh`); `/prices/yoy` 200 with three charts, `/evening-peak` 307 to the new page, Today, Prices, Demand, Batteries, Network, Futures and Generation mix 200. Test server, worktree and branch removed.
+
+**Open.** Why evening peak prices rose over the last 30 days despite the extra batteries (first look, NSW 1 Oct–3 Dec evenings: battery discharge +661 MW, coal −580 MW; of ~2,650 MW of battery capacity offered about 2,060 MW is priced above $100). `range=1y` load time (8 s).
 
 ## 2026-12-04 — Download-for-article button on every chart (live)
 
