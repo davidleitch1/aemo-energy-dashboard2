@@ -44,7 +44,8 @@ def test_need_and_met_sums():
     d = dict(r["need"])
     assert d["Demand"] == pytest.approx(1000)
     assert d["Less wind"] == pytest.approx(1000)       # wind fell 1000
-    assert d["Less utility solar"] == pytest.approx(-500)
+    assert d["More utility solar"] == pytest.approx(-500)   # solar rose 500
+    assert "Less utility solar" not in d and "More wind" not in d
     assert r["total"] == pytest.approx(1000 + 50 - 10 + 1000 - 500)
     m = dict(r["met"])
     assert m["Coal"] == 1000 and m["Gas"] == -300 and m["Hydro"] == 100
