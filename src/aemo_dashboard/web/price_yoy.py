@@ -129,13 +129,15 @@ def need_and_met(cur: pd.DataFrame, pri: pd.DataFrame, block: str,
     """Change (this period minus a year earlier) in mean MW over the block."""
     keep = [x for x in block_slots(block) if x in cur.index]
     d = (cur.loc[keep] - pri.loc[keep]).mean()
-    need = [("Demand", d["op"]), ("Battery charging", d["chg"]),
+    need = [("Demand", d["op"] + d["roof"]), ("Battery charging", d["chg"]),
             ("Pumping", d["pump"]),
             # The label follows the sign: a fall adds to what is left
             # ("Less wind", positive bar), a rise subtracts ("More wind").
             ("Less wind" if d["wind"] <= 0 else "More wind", -d["wind"]),
             ("Less utility solar" if d["solar"] <= 0 else "More utility solar",
-             -d["solar"])]
+             -d["solar"]),
+            ("Less rooftop solar" if d["roof"] <= 0 else "More rooftop solar",
+             -d["roof"])]
     total = float(sum(v for _, v in need))
     met = [("Coal", d["coal"]), ("Gas", d["gas"]), ("Hydro", d["hydro"]),
            ("Battery discharge", d["dis"])]
@@ -237,7 +239,7 @@ def load_generation(region: str, s, e) -> pd.DataFrame:
 
 
 def load_frame(region: str, s, e) -> pd.DataFrame:
-    c = demand_tod.load_components(region, s, e)[["op", "chg", "pump", "dis"]]
+    c = demand_tod.load_components(region, s, e)[["op", "roof", "chg", "pump", "dis"]]
     c.index = c.index.astype(float).round(1)
     return c.join(load_generation(region, s, e), how="outer")
 
@@ -494,11 +496,13 @@ def content_html(region: str, range_slug: str, block: str, fuel: str) -> str:
     d2 = f"pyoy-change-{stamp}"
     parts.append(f'<div class="chart" id="{d2}" style="height:520px"></div>'
                  + _script(d2, change_figure(nm, t2)))
-    parts.append('<div class="note">Demand is AEMO operational demand, which '
-                 'excludes battery charging and pumping and is net of '
-                 'rooftop solar. Less wind or solar adds to what other plant '
-                 'has to meet; more wind or solar subtracts from it.'
-                 '</div>')
+    parts.append('<div class="note">Demand is AEMO operational demand plus '
+                 'rooftop solar output; it excludes grid battery charging and '
+                 'pumping, which have their own bars. Less wind or solar adds '
+                 'to what other plant has to meet; more wind or solar '
+                 'subtracts from it. Home batteries are not measured: their '
+                 'charging sits inside demand in the middle of the day and '
+                 'their discharge lowers demand in the evening.</div>')
 
     if off[0] and off[1]:
         t3 = (f"{FUEL_TITLE[fuel]} capacity offered by price band, {blabel}, "

@@ -15,7 +15,7 @@ X = [round(0.5 * i, 1) for i in range(1, 49)]
 
 
 def _frame(**kw):
-    base = dict(op=20000.0, chg=300.0, pump=100.0, dis=400.0, wind=3000.0,
+    base = dict(op=20000.0, roof=4000.0, chg=300.0, pump=100.0, dis=400.0, wind=3000.0,
                 solar=5000.0, coal=12000.0, gas=1500.0, hydro=1000.0)
     base.update(kw)
     return pd.DataFrame({k: [v] * 48 for k, v in base.items()},
@@ -35,14 +35,18 @@ def test_block_slots_counts_and_edges():
 
 
 def test_need_and_met_sums():
-    cur = _frame(op=21000, chg=350, pump=90, wind=2000, solar=5500,
-                 coal=13000, gas=1200, hydro=1100, dis=500)
+    cur = _frame(op=21000, roof=4600, chg=350, pump=90, wind=2000,
+                 solar=5500, coal=13000, gas=1200, hydro=1100, dis=500)
     pri = _frame()
     r = price_yoy.need_and_met(cur, pri, "all", "NSW1")
     assert sum(v for _, v in r["need"]) == pytest.approx(r["total"])
     assert sum(v for _, v in r["met"]) == pytest.approx(r["total"])
     d = dict(r["need"])
-    assert d["Demand"] == pytest.approx(1000)
+    # Demand is operational demand plus rooftop output; rooftop is then
+    # taken off as its own bar, so the total is unchanged by the split.
+    assert d["Demand"] == pytest.approx(1000 + 600)
+    assert d["More rooftop solar"] == pytest.approx(-600)
+    assert [k for k, _ in r["need"]][-1] == "More rooftop solar"
     assert d["Less wind"] == pytest.approx(1000)       # wind fell 1000
     assert d["More utility solar"] == pytest.approx(-500)   # solar rose 500
     assert "Less utility solar" not in d and "More wind" not in d
