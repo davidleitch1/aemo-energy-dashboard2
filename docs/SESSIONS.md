@@ -46,6 +46,8 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Live.** David reviewed on 5099 and asked to merge. Fast-forwarded `web-dashboard-redesign` to f62473c, restarted `services:1` about 11:45 AEST (old processes gone, launch line from `restart_dashboards.sh`); `/prices/yoy` 200 with three charts, `/evening-peak` 307 to the new page, Today, Prices, Demand, Batteries, Network, Futures and Generation mix 200. Test server, worktree and branch removed.
 
+**Later the same day.** Price chart legend now carries each period's average (prices above $300 counted as $300, same figure as the summary table) at font size 15, with a fixed legend entry width because Plotly measures legend text before the web font loads and clipped the labels. Hover labels keep the plain names. Built in a worktree, checked on 5099, merged and `services:1` restarted about 13:30 AEST. 333 web tests.
+
 **Open.** Why evening peak prices rose over the last 30 days despite the extra batteries (first look, NSW 1 Oct–3 Dec evenings: battery discharge +661 MW, coal −580 MW; of ~2,650 MW of battery capacity offered about 2,060 MW is priced above $100). `range=1y` load time (8 s).
 
 ## 2026-12-04 — Download-for-article button on every chart (live)
