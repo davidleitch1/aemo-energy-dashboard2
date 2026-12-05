@@ -4,7 +4,7 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Protocol.** Start any dashboard or collector session by reading `docs/SYSTEM.md` (how the system runs now), then the state block and the last two entries here. When a session changes how something runs, rewrite the affected part of SYSTEM.md. End it by appending an entry at the top of the log and rewriting the state block. Each entry is a handoff: what was asked, what was produced, what was decided and why, what was corrected and must not be undone, what is open.
 
-## State now (4 Dec 2026)
+## State now (5 Dec 2026)
 
 - **Dashboard code:** `~/aemo-redesign` on .71 (davidleitch@192.168.68.71), branch `web-dashboard-redesign`, remote `davidleitch1/aemo-energy-dashboard2`. The whole app is one file, `src/aemo_dashboard/web/app.py` (~9,000 lines). Tests for the web app are in `tests/web/`; run with `/Users/davidleitch/aemo_production/aemo-energy-dashboard2/.venv/bin/python -m pytest tests/web -q` from the repo root.
 - **Live service:** tmux `services:1`, `uvicorn app:app --port 5008 --workers 4`, run from `src/aemo_dashboard/web`. No `--reload`, so code changes need a restart of that window. The launch line exists in both `~/tmux_files/start_services.sh` (boot) and `~/tmux_files/restart_dashboards.sh` (nightly 00:15); a change to how it launches must go in both, plus the process signature in `monitor_services.py`.
@@ -26,7 +26,22 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **DuckDB locking (25 Nov review):** readers never lock (replicas); failures are side writers vs collector on the primaries. Recommendation: writer-side fix now, Quack trial on a copy, adopt Quack after DuckDB 2.0.1/2.0.2; not DuckLake. See 25 Nov (late morning) entry.
 - **Replicas by clone (25 Nov):** `*_readonly.duckdb` are APFS clones of the primaries (aemo-data-updater 3e0d9e6); look for `(clone)` in the collector log. .71 at 511 GB free after cleanup. Bid file sets persist in `data/bid_file_state.json` since 25 Nov 19:03 (a38cfd5), so a restart no longer re-processes the daily bid files; if the file is lost run `scripts/seed_bid_file_state.py --write` before restarting.
 - **Chart export (LIVE 4 Dec ~10:50):** every web-app chart has a "Download for article" toolbar button (camera icon, right end) giving a transparent 3x PNG with the ITK byline (`web/chart_export.py`); map charts excluded. Never put the literal `Plotly.newPlot` in that script (route tests count it).
+- **Prices Year on year subtab (5 Dec, NOT LIVE):** branch `price-yoy`, worktree `~/aemo-redesign-yoy`, test server tmux `yoy_test` port 5099, `/prices/yoy` (`web/price_yoy.py`). Awaiting David's review before merge; see the 5 Dec entry.
 - **Open:** whether to relabel Batteries-tab Util % as cycles a day (it is discharge ÷ storage per day × 100).
+
+## 2026-12-05 — Prices: Year on year subtab (branch price-yoy, not merged)
+
+**Asked.** A visualisation of why spot prices since October 2026 are above a year earlier, selectable by region with NEM the default, with the article download button. David agreed to drop the Evening peak tab's stacked areas and use prices plus a waterfall, with an offers panel added because a volume waterfall cannot show a bidding change.
+
+**Done.** `web/price_yoy.py` (new, framework-free, CSS under `.pyoy`) and route `/prices/yoy`, the fourth Prices subtab. Pills: region, range (7d, 30d, 90d, qtd, ytd, 1y; prior window 52 weeks back), time of day (all, overnight 22–06, morning 06–09, solar 09–15, evening 15–22), offers from (coal, gas, hydro, battery; default gas for SA, hydro for TAS). Content: summary table (average price, average with prices above $300 counted as $300, share at or below $0, share above $300); chart 1 price by half-hour of day, capped at $300; chart 2 change in mean MW in two halves, "What had to be met" (demand, battery charging, pumping, less wind, less utility solar, total) and "How it was met" (coal, gas, hydro, battery discharge, balancing item); chart 3 capacity offered by price band from `bids_readonly.duckdb` (first use of the bids database by this app; `BIDS_DUCKDB_PATH` overrides the path). Offers query cached 15 minutes. Coding delegated to a sonnet subagent from a written spec; `tests/web/test_price_yoy.py` (13 tests).
+
+**Checked.** 321 web tests pass. Page viewed on port 5099 for NEM 30d and NSW qtd overnight; three charts, three download buttons, download works, no page errors. Numbers agree with the hand analysis of 4 Dec (`snakeplay/research_pngs/spot_prices_2026_vs_2025_20261204/`): NSW qtd $113 against $75; NSW coal overnight $0–50 band 1,107 MW a year earlier, 6 MW now; NEM qtd solar hours battery charging +1,557 MW, coal +1,475 MW.
+
+**Decided.** The balancing bar ("Net imports and other", "Other" for NEM) is the total minus coal, gas, hydro and battery discharge, so the right half sums to the left total without reading interconnector flows. Demand is operational demand (excludes battery charging and pumping, net of rooftop).
+
+**Known.** `range=1y` takes about 8 s (5-minute price and generation queries, not the offers query). Titles are one line and may overflow at phone width. Offer prices are as bid, before loss factors.
+
+**Open.** David's review on 5099 (tmux `yoy_test`, worktree `~/aemo-redesign-yoy`), then merge `price-yoy`, restart `services:1`, kill `yoy_test`, remove the worktree. David's next question: why evening peak prices rose over the last 30 days despite the extra batteries (the battery option in chart 3 is the starting point).
 
 ## 2026-12-04 — Download-for-article button on every chart (live)
 
