@@ -15,6 +15,7 @@ loading pattern unambiguously.
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import html as html_lib
 import json
@@ -39,7 +40,9 @@ except ImportError:
 # imported normally inside the functions that use them — see _get_notices,
 # _get_outage_data, _prices_bands_content, _band_detail_df_to_html.
 
-DB_PATH = "/Users/davidleitch/aemo_production/data/aemo_readonly.duckdb"
+DB_PATH = os.environ.get(
+    "AEMO_DASH_DB_PATH",
+    "/Users/davidleitch/aemo_production/data/aemo_readonly.duckdb")
 RECORDS_DIR = Path("/Users/davidleitch/aemo_production/data")
 NEM_TZ = timezone(timedelta(hours=10))
 
@@ -159,6 +162,16 @@ def q(sql: str, params: list | None = None) -> pd.DataFrame:
         return conn.execute(sql, params or []).df()
     finally:
         conn.close()
+
+
+def _has_battery_monthly() -> bool:
+    """True when the nightly job's battery_capacity_monthly table exists."""
+    try:
+        df = q("SELECT 1 FROM information_schema.tables "
+               "WHERE table_name = 'battery_capacity_monthly' LIMIT 1")
+    except Exception:
+        return False
+    return not df.empty
 
 
 # ============================================================================
@@ -545,6 +558,7 @@ PIVOT_TABULATOR_JS = r"""
       price:      {title: "$/MWh",      field: "price",    fmt: "dash"},
       util:       {title: "Util %",     field: "util",     fmt: "dash"},
       cap:        {title: "Cap MW",     field: "cap_mw",   fmt: "int"},
+      cap_usable: {title: "Usable MW",  field: "cap_mw",   fmt: "int"},
       // Batteries (new)
       disch_gwh:  {title: "Disch GWh",  field: "discharge_gwh", fmt: "int"},
       ch_gwh:     {title: "Chrg GWh",   field: "charge_gwh",    fmt: "int"},
@@ -555,7 +569,7 @@ PIVOT_TABULATOR_JS = r"""
       spread:     {title: "Spread $/MWh", field: "spread_pmwh",   fmt: "dash"},
       spread_yr:  {title: "$/MWh-cap/yr", field: "spread_per_mwh_yr",
                    fmt: "int", minWidth: 110},
-      storage:    {title: "Storage MWh", field: "storage_mwh",   fmt: "int"},
+      storage:    {title: "Usable MWh", field: "storage_mwh",   fmt: "int"},
     };
     var cols = [{
       title: "Name", field: "label", frozen: true,
@@ -5280,7 +5294,7 @@ def _render_battery_subject_stats(stats: dict, range_label: str) -> str:
         ("Util %",          _fmt(stats["util"], "%")),
         ("RT eff %",        _fmt(stats["rt_efficiency"], "%")),
         ("Cap MW (eff)",    _fmt(stats["cap_mw_eff"])),
-        ("Storage MWh",     _fmt(stats["storage_mwh"])),
+        ("Usable MWh",      _fmt(stats["storage_mwh"])),
     ]
     tile_html = "".join(
         f'<div style="background:{PAPER};border:1px solid {BORDER};'
@@ -5566,6 +5580,43 @@ def _load_battery_daily_trend(duids: list[str],
     return q(sql, [s_ts, e_ts])
 
 
+def _battery_trend_add_usable(raw_df: pd.DataFrame, duids: list[str]
+                              ) -> pd.DataFrame:
+    """Add a usable_mwh column: per day, the sum over the DUIDs of that
+    month's measured usable_mwh. NaN when any DUID is in a commissioning
+    month (or has no monthly row) once measurements have begun. Days before
+    the first measured month use duid_mapping.storage_mwh."""
+    out = raw_df.copy()
+    duid_in = ", ".join(f"'{d}'" for d in duids)
+    mon = q(f"""
+      SELECT m.duid, CAST(m.month AS DATE) AS month, m.usable_mwh
+      FROM battery_capacity_monthly m WHERE m.duid IN ({duid_in})""")
+    first = q("SELECT CAST(MIN(month) AS DATE) AS fm "
+              "FROM battery_capacity_monthly")["fm"].iloc[0]
+    dm = q(f"SELECT duid, storage_mwh FROM duid_mapping "
+           f"WHERE duid IN ({duid_in})")
+    fallback = {r.duid: r.storage_mwh for r in dm.itertuples()}
+    lookup = {(r.duid, pd.Timestamp(r.month)): r.usable_mwh
+              for r in mon.itertuples()}
+    first_ts = pd.Timestamp(first) if pd.notna(first) else None
+    vals = []
+    for day in pd.to_datetime(out["day"]):
+        mstart = day.replace(day=1).normalize()
+        total, ok = 0.0, True
+        for d in duids:
+            if first_ts is not None and mstart < first_ts:
+                v = fallback.get(d)
+            else:
+                v = lookup.get((d, mstart))
+            if v is None or pd.isna(v):
+                ok = False
+                break
+            total += float(v)
+        vals.append(total if ok else np.nan)
+    out["usable_mwh"] = vals
+    return out
+
+
 def _battery_trend_compute(df: pd.DataFrame, storage_mwh: float
                            ) -> pd.DataFrame:
     """Derive the daily metrics that the trend chart can plot."""
@@ -5584,7 +5635,14 @@ def _battery_trend_compute(df: pd.DataFrame, storage_mwh: float
     out["rt_eff"] = np.where(
         out["chrg_mwh"] > 0, out["disch_mwh"] / out["chrg_mwh"] * 100,
         np.nan)
-    if storage_mwh > 0:
+    if "usable_mwh" in out.columns:
+        # Monthly measured usable energy (summed over the site's DUIDs).
+        # Commissioning months carry NaN, so no cycles value is drawn.
+        den = pd.to_numeric(out["usable_mwh"], errors="coerce")
+        den = den.where(den > 0)
+        out["cycles"] = out["disch_mwh"] / den
+        out["util_pct"] = out["cycles"] * 100
+    elif storage_mwh > 0:
         out["cycles"] = out["disch_mwh"] / storage_mwh
         # Daily util %: fraction of a "one-cycle-per-day" baseline used.
         out["util_pct"] = out["cycles"] * 100
@@ -5770,6 +5828,8 @@ def _battery_trend_card(duids: list[str], meta: dict,
     they only appear for battery subjects and don't clutter the main bar."""
     raw_df = _load_battery_daily_trend(duids, s_ts, e_ts)
     storage_mwh = float(meta.get("capacity_mw") or 0) * 24.0
+    if not raw_df.empty and _has_battery_monthly():
+        raw_df = _battery_trend_add_usable(raw_df, duids)
     df = _battery_trend_compute(raw_df, storage_mwh)
 
     # Pill bars; we strip trend1/trend2/tsm from "other params" per bar so
@@ -6526,7 +6586,7 @@ BATTERY_COLUMNS_ALL = [
     "disch_rev", "ch_cost",
     "disch_price", "ch_price",
     "spread", "spread_yr",
-    "util", "cap", "storage",
+    "util", "cap_usable", "storage",
 ]
 BATTERY_METRICS = [
     ("spread_yr",    "$/MWh-cap/yr"),
@@ -6574,6 +6634,21 @@ def _battery_query(s_ts: pd.Timestamp, e_ts: pd.Timestamp,
     if not regions:
         return pd.DataFrame()
     region_in = ", ".join(f"'{r}'" for r in regions)
+    has_monthly = _has_battery_monthly()
+    if has_monthly:
+        month_expr = ("CAST(date_trunc('month', g.settlementdate "
+                      "- INTERVAL '4 hours 5 minutes') AS DATE)")
+        join_m = (f"LEFT JOIN battery_capacity_monthly m "
+                  f"ON m.duid = g.duid AND CAST(m.month AS DATE) = {month_expr}")
+        counted = (f"({month_expr} < (SELECT CAST(MIN(month) AS DATE) "
+                   f"FROM battery_capacity_monthly) "
+                   f"OR m.usable_mwh IS NOT NULL)")
+    else:
+        join_m = ""
+        counted = "TRUE"
+    filt = f"FILTER (WHERE {counted})"
+    storage_h = (f"SUM(COALESCE(m.usable_mwh, d.storage_mwh) * 0.5) {filt}"
+                 if has_monthly else "NULL")
     sql = f"""
       WITH price_src AS (
         SELECT settlementdate, regionid, rrp
@@ -6587,15 +6662,19 @@ def _battery_query(s_ts: pd.Timestamp, e_ts: pd.Timestamp,
         g.duid                                           AS duid,
         FIRST(d.capacity_mw)                             AS capacity_mw,
         FIRST(d.storage_mwh)                             AS storage_mwh,
-        SUM(GREATEST(g.scadavalue, 0)) * 0.5             AS discharge_mwh,
-        SUM(GREATEST(-g.scadavalue, 0)) * 0.5            AS charge_mwh,
-        SUM(GREATEST(g.scadavalue, 0)
-            * COALESCE(p.rrp, 0) * 0.5)                  AS discharge_rev,
-        SUM(GREATEST(-g.scadavalue, 0)
-            * COALESCE(p.rrp, 0) * 0.5)                  AS charge_cost,
-        COUNT(*)                                         AS n_intervals
+        COALESCE(SUM(GREATEST(g.scadavalue, 0)) {filt}, 0) * 0.5
+                                                         AS discharge_mwh,
+        COALESCE(SUM(GREATEST(-g.scadavalue, 0)) {filt}, 0) * 0.5
+                                                         AS charge_mwh,
+        COALESCE(SUM(GREATEST(g.scadavalue, 0)
+            * COALESCE(p.rrp, 0) * 0.5) {filt}, 0)       AS discharge_rev,
+        COALESCE(SUM(GREATEST(-g.scadavalue, 0)
+            * COALESCE(p.rrp, 0) * 0.5) {filt}, 0)       AS charge_cost,
+        COUNT(*) {filt}                                  AS n_intervals,
+        {storage_h}                                      AS storage_mwh_h
       FROM generation_30min g
       LEFT JOIN duid_mapping d ON g.duid = d.duid
+      {join_m}
       LEFT JOIN price_src p
         ON g.settlementdate = p.settlementdate
         AND d.region = p.regionid
@@ -6604,7 +6683,15 @@ def _battery_query(s_ts: pd.Timestamp, e_ts: pd.Timestamp,
         AND COALESCE(NULLIF(d.region, ''), 'Unknown') IN ({region_in})
       GROUP BY d.region, d.owner, d."site name", g.duid
     """
-    return q(sql, [s_ts, e_ts])
+    df = q(sql, [s_ts, e_ts])
+    if has_monthly:
+        keep = df["n_intervals"] > 0
+        n_comm = int((~keep).sum())
+        df = df[keep].reset_index(drop=True)
+        df.attrs["n_commissioning"] = n_comm
+    else:
+        df = df.drop(columns=["storage_mwh_h"])
+    return df
 
 
 def _battery_agg_node(rows: pd.DataFrame, hours: float, label: str,
@@ -6625,7 +6712,9 @@ def _battery_agg_node(rows: pd.DataFrame, hours: float, label: str,
                 else float(rows["capacity_mw"].iloc[0] or 0)
     # Storage-hours actually in the window: a battery commissioned part-way
     # through only counts from its first 30-min row (n_intervals × 0.5 h).
-    if "n_intervals" in rows.columns:
+    if "storage_mwh_h" in rows.columns:
+        storage_hours = float(rows["storage_mwh_h"].fillna(0).sum())
+    elif "n_intervals" in rows.columns:
         storage_hours = float((rows["storage_mwh"].fillna(0)
                                * rows["n_intervals"].fillna(0) * 0.5).sum())
     else:
@@ -6880,6 +6969,7 @@ def _batteries_content(g_dims: list[str], regions: list[str],
     hours = max((e_ts - s_ts).total_seconds() / 3600.0, 1e-9)
 
     df = _battery_query(s_ts, e_ts, regions)
+    n_commissioning = int(df.attrs.get("n_commissioning", 0))
     if df.empty:
         return ('<div class="prices-stack"><div class="card">'
                 + _card_h3(f"Batteries &middot; {range_label}")
@@ -6904,9 +6994,12 @@ def _batteries_content(g_dims: list[str], regions: list[str],
     total_storage = float(df["storage_mwh"].fillna(0).sum())
     subtitle = (f"{title_chain} → Station → DUID &middot; "
                 f"{n_stations:,} stations / {n_duids:,} battery DUIDs "
-                f"&middot; {total_storage:,.0f} MWh total storage "
+                f"&middot; {total_storage:,.0f} MWh usable storage "
                 f"&middot; {range_label} "
                 f"({s_ts:%d %b %Y} → {e_ts:%d %b %Y})")
+    if n_commissioning > 0:
+        subtitle += (f" &middot; {n_commissioning} commissioning units "
+                     f"not counted")
 
     pivot_html = f"""
 <div id="pivot-tabulator" style="margin-top:8px"></div>
@@ -6936,6 +7029,11 @@ def _batteries_content(g_dims: list[str], regions: list[str],
             + f'<p style="color:{MUTED};font-size:12px;margin:0 0 8px 14px">'
               f'{subtitle}</p>'
             + pivot_html
+            + f'<p style="color:{MUTED};font-size:11px;margin:8px 14px 0;'
+              f'line-height:1.5">Usable MW and MWh are measured monthly from '
+              f'AEMO dispatch data: the MW each battery offers the market and '
+              f'the energy it stores and discharges. Units still commissioning '
+              f'are left out.</p>'
             + f'<p style="color:{MUTED};font-size:11px;margin:10px 14px 0;'
               f'line-height:1.5">Click any name to drill into the time '
               f'series and TOD on Station Analysis. <strong>Spread '
