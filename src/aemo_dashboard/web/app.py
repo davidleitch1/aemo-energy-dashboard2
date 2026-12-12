@@ -5599,12 +5599,13 @@ def _battery_trend_add_usable(raw_df: pd.DataFrame, duids: list[str]
     lookup = {(r.duid, pd.Timestamp(r.month)): r.usable_mwh
               for r in mon.itertuples()}
     first_ts = pd.Timestamp(first) if pd.notna(first) else None
+    measured = set(mon["duid"])     # units the nightly job measures at all
     vals = []
     for day in pd.to_datetime(out["day"]):
         mstart = day.replace(day=1).normalize()
         total, ok = 0.0, True
         for d in duids:
-            if first_ts is not None and mstart < first_ts:
+            if d not in measured or (first_ts is not None and mstart < first_ts):
                 v = fallback.get(d)
             else:
                 v = lookup.get((d, mstart))
@@ -6640,9 +6641,14 @@ def _battery_query(s_ts: pd.Timestamp, e_ts: pd.Timestamp,
                       "- INTERVAL '4 hours 5 minutes') AS DATE)")
         join_m = (f"LEFT JOIN battery_capacity_monthly m "
                   f"ON m.duid = g.duid AND CAST(m.month AS DATE) = {month_expr}")
+        # Counted: before measurements began, or a measured month, or a unit
+        # the nightly job never measures (AEMO publishes no stored energy for
+        # it), which keeps its duid_mapping value as before.
         counted = (f"({month_expr} < (SELECT CAST(MIN(month) AS DATE) "
                    f"FROM battery_capacity_monthly) "
-                   f"OR m.usable_mwh IS NOT NULL)")
+                   f"OR m.usable_mwh IS NOT NULL "
+                   f"OR g.duid NOT IN (SELECT DISTINCT duid "
+                   f"FROM battery_capacity_monthly))")
     else:
         join_m = ""
         counted = "TRUE"

@@ -138,3 +138,34 @@ def test_labels_changed():
     assert '"Usable MWh",      _fmt' in src
     assert 'cap_usable: {title: "Usable MW"' in src
     assert 'Storage MWh' not in src
+
+
+@pytest.fixture
+def db_unmeasured(tmp_path, monkeypatch):
+    """B3 is a battery AEMO publishes no stored energy for: it never appears in
+    battery_capacity_monthly and must be counted on duid_mapping, not dropped."""
+    p = tmp_path / "t3.duckdb"
+    _build(p)
+    con = duckdb.connect(str(p))
+    con.execute("INSERT INTO duid_mapping VALUES ('NSW1','Own3','Site C','B3',2,4,'Battery Storage')")
+    con.execute("INSERT INTO generation_30min VALUES ('2026-03-15 12:00:00','B3',2.0)")
+    con.close()
+    monkeypatch.setattr(appmod, "DB_PATH", str(p))
+    return p
+
+
+def test_unmeasured_unit_counted_on_mapping(db_unmeasured):
+    df = appmod._battery_query(S, E, ["NSW1"])
+    assert sorted(df["duid"]) == ["B1", "B3"]
+    b3 = df[df.duid == "B3"].iloc[0]
+    assert b3["discharge_mwh"] == 1.0
+    assert b3["storage_mwh_h"] == 4 * 0.5
+    assert df.attrs["n_commissioning"] == 1          # B2 only
+
+
+def test_trend_unmeasured_unit_uses_mapping(db_unmeasured):
+    raw = pd.DataFrame({"day": pd.to_datetime(["2026-03-15"]), "disch_mwh": [1.0], "chrg_mwh": [0.0],
+                        "disch_rev": [1.0], "chrg_cost": [0.0], "n_rows": [1]})
+    raw = appmod._battery_trend_add_usable(raw, ["B3"])
+    out = appmod._battery_trend_compute(raw, 96.0)
+    assert out["cycles"].iloc[0] == pytest.approx(1.0 / 4)
