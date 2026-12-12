@@ -4,7 +4,7 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Protocol.** Start any dashboard or collector session by reading `docs/SYSTEM.md` (how the system runs now), then the state block and the last two entries here. When a session changes how something runs, rewrite the affected part of SYSTEM.md. End it by appending an entry at the top of the log and rewriting the state block. Each entry is a handoff: what was asked, what was produced, what was decided and why, what was corrected and must not be undone, what is open.
 
-## State now (7 Dec 2026)
+## State now (12 Dec 2026)
 
 - **Dashboard code:** `~/aemo-redesign` on .71 (davidleitch@192.168.68.71), branch `web-dashboard-redesign`, remote `davidleitch1/aemo-energy-dashboard2`. The whole app is one file, `src/aemo_dashboard/web/app.py` (~9,000 lines). Tests for the web app are in `tests/web/`; run with `/Users/davidleitch/aemo_production/aemo-energy-dashboard2/.venv/bin/python -m pytest tests/web -q` from the repo root.
 - **Live service:** tmux `services:1`, `uvicorn app:app --port 5008 --workers 4`, run from `src/aemo_dashboard/web`. No `--reload`, so code changes need a restart of that window. The launch line exists in both `~/tmux_files/start_services.sh` (boot) and `~/tmux_files/restart_dashboards.sh` (nightly 00:15); a change to how it launches must go in both, plus the process signature in `monitor_services.py`.
@@ -29,6 +29,26 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **Chart export (LIVE 4 Dec ~10:50):** every web-app chart has a "Download for article" toolbar button (camera icon, right end) giving a transparent 3x PNG with the ITK byline (`web/chart_export.py`); map charts excluded. Never put the literal `Plotly.newPlot` in that script (route tests count it). Download width is capped at 2,400 px since 6 Dec.
 - **Prices Year on year subtab (LIVE 5 Dec ~11:45 AEST):** `/prices/yoy` (`web/price_yoy.py`): price by time of day, what changed (need and met), offers by price band from `bids_readonly.duckdb`; region, range (incl. qtd and custom), time-of-day block and fuel pills. **The Evening peak web tab is retired**; `/evening-peak` redirects to `/prices/yoy?block=evening`. The iPhone API evening-peak router is unchanged.
 - **Open:** whether to relabel Batteries-tab Util % as cycles a day (it is discharge ÷ storage per day × 100).
+- **Battery capacity is measured usable capacity (LIVE 12 Dec 2026):** `duid_mapping.capacity_mw` / `storage_mwh` for batteries hold usable MW and MWh; registered values in `*_registered` columns. Nightly `build_battery_capacity.py` 06:20 (gate of five checks; mapping updated only when green). Tables `battery_capacity`, `battery_capacity_monthly` (aemo DB) and `battery_unit5` (bids DB, from 1 Nov 2025). Batteries tab excludes commissioning months and uses monthly usable MWh. Method in SYSTEM.md under `duid_mapping` maintenance; reasoning in the 12 Dec entry. **Open:** flagged units to review (LIMBESS1 537 vs 400 registered, CGBESS01, NESBESS1/2, TB2B1 45 vs 84, three es_unreliable fallbacks ERB02/SMTHBES1/TRGBESS1); staging DB `data/battery_backfill_staging.duckdb` (delete once settled); worktrees in `~/worktrees/` (updater-battery, updater-refresh, dash-battery, bcap_test) can go.
+- **Trap:** run the aemo-data-updater tests with `--ignore=tests/test_readonly_replica.py` — it overwrote the live dashboard replica on 12 Dec (see SYSTEM.md).
+
+## 2026-12-12 — Battery capacity set to measured usable MW and MWh (collector, nightly job, dashboard)
+
+**Asked.** A reader questioned the 0.61 cycles a day in the 6 Dec battery note. David asked that battery MW and MWh be set at their usable maximum everywhere (dashboard and any later use), verified with traffic-light tests.
+
+**Found.** AEMO's Next_Day_Dispatch UNIT_SOLUTION carries, per battery DUID every 5 min, INITIAL_ENERGY_STORAGE / ENERGY_STORAGE (MWh) and AVAILABILITY (MW offered). Across 44 batteries the stored-energy drop equals metered discharge (median ratio 1.04; Eraring 0.99), so stored energy is energy at the meter; charging carries the losses (median 0.83). Stored-energy range is close to registered MWh for most units (fleet median 1.01). Offered MW is the bigger gap: HPR1 75 of 150, HBESS1 150 of 200, VBB1 ~240 in spring and 45 from November (seasonal reservation), SWANBBF1 202 of 250. Eraring stage 1 (ERB01): 460 MW, 1,896 MWh usable; AEMO registers 1,997, Origin quotes 1,770; its longest single discharge is 1,700 MWh.
+
+**Done.**
+- Collector (aemo-data-updater 08125f5): one parse of UNIT_SOLUTION now writes `bid_dispatch` and new `battery_unit5` (bids DB). Collector restarted 11:31. Backfilled 1 Nov 2025 to 11 Dec 2026 (406 trading days, 6.9 M rows, 74 DUIDs) into a staging DB, merged in one transaction, bids replica refreshed.
+- Nightly `scripts/build_battery_capacity.py` (0907444, 327190c, 8a7eb11): rules in SYSTEM.md. Decided: no clamp at registered MWh (Limondale ran 510 MWh continuously against 400 registered); demonstrated single discharge is a floor on usable MWh; commissioning months carry no usable value. First production run 12 Dec ~11:48, gate green, 72 battery rows updated (58 measured, 3 registered_fallback, 11 commissioning); snapshot `duid_mapping_history/battery_capacity_snapshot_20261212.csv`. Cron 06:20, `--email-policy red-or-sunday`.
+- Weekly refresh (e4e8716): compares and fills batteries through the registered columns.
+- Acceptance tests `tests/test_battery_capacity_live.py` (7c568e8), 13 green: independent SQL recomputation of ERB01's Nov range and of single-discharge runs, no missing trading day or unit dropout, Eraring between Origin and registered, HPR1 65–90 MW, VBB1 Sep ≥ 200 / Dec ≤ 100 MW, WOORB1 and TB3B1 commissioning, fleet usable within 10% of registered. Two first-run failures were the tests (fleet was 47 units in Nov 2025; a commissioning-month run), not the data.
+- Dashboard (battery-usable 8db7f41, 0a0c5e0; merged to web-dashboard-redesign; services:1 restarted 12 Dec): fleet table and station trend use monthly usable MWh and leave out commissioning months; labels Usable MW / Usable MWh; units never measured (KEPBG1, MVSES1) keep mapping values. Tests 347 green. Live 30-day subtitle: 63 DUIDs, 23,032 MWh usable storage, 10 commissioning units not counted.
+- Studio chart `snakeplay/research_pngs/battery_margin_per_mwh_20261205/` rerun on the new basis: fleet 0.73 cycles a day and $20.7k per MWh-year over 5 Nov–4 Dec (published note said 0.61 and $17k).
+
+**Incident.** Running the collector suite in a worktree without `.env` made `tests/test_readonly_replica.py` clone the empty `aemo.duckdb` over `aemo_readonly.duckdb` (~11:17–11:25). The next collector cycle restored it. All later runs used `--ignore=tests/test_readonly_replica.py`; trap recorded in SYSTEM.md. Fixing the test to use temp paths is open.
+
+**Open.** Review flagged units (state block). Delete the staging DB and worktrees once settled. Make `test_readonly_replica.py` use temporary paths. The 6 Dec article still carries 0.61 / $17k.
 
 ## 2026-12-07 — Futures data updated to 6 Dec 2026
 
