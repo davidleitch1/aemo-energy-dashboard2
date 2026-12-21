@@ -879,7 +879,7 @@ class PenetrationTab:
             fig,
             title=f'{self.region_select.value} Thermal v Renewables annualised',
             xlabel='',
-            ylabel='TWh',
+            ylabel='TWh annualised',
             height=400,
             legend_x=1.0,
             legend_y=1.0,
