@@ -123,6 +123,19 @@ def _apply_flexoki_layout(
     return fig
 
 
+
+def _ewm_after_warmup(daily: pd.Series, span: int) -> pd.Series:
+    """EWM of a daily series, blank until a full span of days is behind it.
+
+    The EWM starts at the first value, so its first weeks are not yet a
+    span-day average. Those days come back as NaN so charts start at the
+    first full average.
+    """
+    smoothed = daily.ewm(span=span, adjust=False).mean()
+    smoothed.iloc[:span] = np.nan
+    return smoothed
+
+
 class PenetrationTab:
     """Optimized renewable energy penetration analysis tab."""
 
@@ -671,12 +684,12 @@ class PenetrationTab:
                     else:
                         span = 30
 
-                    # Apply EWM smoothing
-                    smoothed = daily_fuel.ewm(span=span, adjust=False).mean()
+                    # Apply EWM smoothing, dropping the warm-up span
+                    smoothed = _ewm_after_warmup(daily_fuel, span).dropna()
 
                     # Create dataframe with smoothed values
                     fuel_df = pd.DataFrame({
-                        'settlementdate': daily_fuel.index,
+                        'settlementdate': smoothed.index,
                         'twh_annualised': smoothed * 24 * 365 / 1_000_000
                     })
 
@@ -813,11 +826,19 @@ class PenetrationTab:
             else:
                 span = 30
 
-            # Apply EWM to both series
+            # Rooftop data starts a month before SCADA, so the first days
+            # have renewables (rooftop only) and no thermal at all. Start
+            # the smoother where both series have data.
+            both = (daily_pivot['renewable'] > 0) & (daily_pivot['thermal'] > 0)
+            if both.any():
+                daily_pivot = daily_pivot.loc[both.idxmax():]
+
+            # Apply EWM to both series, then drop the warm-up span
             pivot_data = pd.DataFrame({
-                'renewable_ma': daily_pivot['renewable'].ewm(span=span, adjust=False).mean(),
-                'thermal_ma': daily_pivot['thermal'].ewm(span=span, adjust=False).mean()
-            }, index=daily_pivot.index)
+                'renewable_ma': _ewm_after_warmup(daily_pivot['renewable'], span),
+                'thermal_ma': _ewm_after_warmup(daily_pivot['thermal'], span)
+            }).dropna()
+            pivot_data.index.name = 'settlementdate'
 
         else:
             # No smoothing
