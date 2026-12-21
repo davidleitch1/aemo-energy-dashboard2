@@ -55,3 +55,13 @@ def test_by_fuel_chart_has_no_warmup(adapter):
     for t in fig.data:
         x, y = _xy(t)
         assert y[0] > 0.5 * np.median(y[:90]), (t.name, y[0])
+
+
+def test_thermal_chart_is_labelled_as_generation_in_annualised_twh(adapter):
+    from fastapi.testclient import TestClient
+    from aemo_dashboard.web.app import app
+    fig = adapter._create_thermal_vs_renewables_chart()
+    assert fig.layout.yaxis.title.text == "TWh annualised"
+    body = TestClient(app).get("/generation-mix/trends?region=NEM").text
+    assert "thermal vs renewables generation" in body
+    assert "thermal vs renewables share" not in body

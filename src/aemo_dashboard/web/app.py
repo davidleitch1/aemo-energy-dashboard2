@@ -3466,7 +3466,7 @@ def _generation_trends_content(region: str, fuel: str = "vre") -> str:
         + _render_chart(by_fuel_fig, "vre-fuel",
                          f"{rd} renewable generation by fuel")
         + _render_chart(thermal_fig, "thermal-vs-renew",
-                         f"{rd} thermal vs renewables share")
+                         f"{rd} thermal vs renewables generation")
         + '<div class="card">'
         + f'<p style="color:{MUTED};font-size:11px;margin:8px 14px 0;line-height:1.5">'
         + 'All three charts use a fixed 30-day exponentially-weighted moving '
