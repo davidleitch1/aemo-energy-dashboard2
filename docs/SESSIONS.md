@@ -4,7 +4,7 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Protocol.** Start any dashboard or collector session by reading `docs/SYSTEM.md` (how the system runs now), then the state block and the last two entries here. When a session changes how something runs, rewrite the affected part of SYSTEM.md. End it by appending an entry at the top of the log and rewriting the state block. Each entry is a handoff: what was asked, what was produced, what was decided and why, what was corrected and must not be undone, what is open.
 
-## State now (12 Dec 2026)
+## State now (21 Dec 2026)
 
 - **Dashboard code:** `~/aemo-redesign` on .71 (davidleitch@192.168.68.71), branch `web-dashboard-redesign`, remote `davidleitch1/aemo-energy-dashboard2`. The whole app is one file, `src/aemo_dashboard/web/app.py` (~9,000 lines). Tests for the web app are in `tests/web/`; run with `/Users/davidleitch/aemo_production/aemo-energy-dashboard2/.venv/bin/python -m pytest tests/web -q` from the repo root.
 - **Live service:** tmux `services:1`, `uvicorn app:app --port 5008 --workers 4`, run from `src/aemo_dashboard/web`. No `--reload`, so code changes need a restart of that window. The launch line exists in both `~/tmux_files/start_services.sh` (boot) and `~/tmux_files/restart_dashboards.sh` (nightly 00:15); a change to how it launches must go in both, plus the process signature in `monitor_services.py`.
@@ -30,7 +30,20 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **Prices Year on year subtab (LIVE 5 Dec ~11:45 AEST):** `/prices/yoy` (`web/price_yoy.py`): price by time of day, what changed (need and met), offers by price band from `bids_readonly.duckdb`; region, range (incl. qtd and custom), time-of-day block and fuel pills. **The Evening peak web tab is retired**; `/evening-peak` redirects to `/prices/yoy?block=evening`. The iPhone API evening-peak router is unchanged.
 - **Open:** whether to relabel Batteries-tab Util % as cycles a day (it is discharge ÷ storage per day × 100).
 - **Battery capacity is measured usable capacity (LIVE 12 Dec 2026):** `duid_mapping.capacity_mw` / `storage_mwh` for batteries hold usable MW and MWh; registered values in `*_registered` columns. Nightly `build_battery_capacity.py` 06:20 (gate of five checks; mapping updated only when green). Tables `battery_capacity`, `battery_capacity_monthly` (aemo DB) and `battery_unit5` (bids DB, from 1 Nov 2025). Batteries tab excludes commissioning months and uses monthly usable MWh. Method in SYSTEM.md under `duid_mapping` maintenance; reasoning in the 12 Dec entry. **Open:** flagged units to review (LIMBESS1 537 vs 400 registered, CGBESS01, NESBESS1/2, TB2B1 45 vs 84, three es_unreliable fallbacks ERB02/SMTHBES1/TRGBESS1); staging DB `data/battery_backfill_staging.duckdb` (delete once settled); worktrees in `~/worktrees/` (updater-battery, updater-refresh, dash-battery, bcap_test) can go.
+- **Trends charts (21 Dec):** EWM lines start after a full 30-day span (NEM from 2 Mar 2020); `penetration_tab.py` is patched identically in both checkouts. **Open:** the thermal vs renewables card says "share" but plots TWh; `duid_mapping` lacks eight legacy battery generating DUIDs and mislabels two Bouldercombe DUIDs (21 Dec entry).
 - **Trap:** run the aemo-data-updater tests with `--ignore=tests/test_readonly_replica.py` — it overwrote the live dashboard replica on 12 Dec (see SYSTEM.md).
+
+## 2026-12-21 — Trends charts start at the first full 30-day average
+
+**Asked.** On Generation mix › Trends, the thermal vs renewables chart opened with coal+gas at zero and both lines ramping up. David asked that the plot start once a full 30 days of average exists.
+
+**Found.** Two causes. Rooftop data starts 1 Jan 2020 and SCADA on 1 Feb 2020, so for January 2020 "renewable" was rooftop only and "coal+gas" was zero. Then the EWM (`adjust=False`) starts from the first value and takes about a span to settle.
+
+**Done.** `penetration_tab.py`: new `_ewm_after_warmup()` blanks the first span of days; the thermal vs renewables chart first trims to the first day on which both series are above zero. The by-fuel chart drops its warm-up span per fuel. NEM lines now start 2 Mar 2020 (rooftop on the by-fuel chart 31 Jan 2020; TAS thermal vs renewables 7 Mar 2020 because Tasmanian gas first ran on 6 Feb). The same patch is in both checkouts: `main` c894ba6 (the copy the web app imports) and `web-dashboard-redesign` d55bf73 (the copy `tests/web` exercises), with `tests/web/test_trends_warmup.py`. Tested on 5099 with `PYTHONPATH` pointing at a worktree of `main`; `services:1` restarted ~13:00 AEDT.
+
+**Note for next time.** Running `tests/web` from a fresh worktree needs `AEMO_DUCKDB_PATH=/Users/davidleitch/aemo_production/data/aemo_readonly.duckdb`; without it the data service looks for parquet files in the worktree. To test a change to a shared module on 5099, run uvicorn from `aemo-redesign/src/aemo_dashboard/web` with `PYTHONPATH=<worktree of main>/src` and a symlink to `aemo-energy-dashboard2/.env` in that worktree.
+
+**Open.** The card is titled "thermal vs renewables share" but plots annualised TWh, not a share. `duid_mapping` lacks eight legacy battery generating DUIDs (BALBG1, BHBG1, DALNTH01, DPNTBG1, GANNBG1, RIVNBG2, TIBG1, WANDBG1, to mid-2024) and mislabels two Bouldercombe DUIDs (BBATTERY is the generating unit, tagged load; BBATRYL1 is its load, tagged Ballarat VIC); found while building a battery chart on the Studio (`snakeplay/research_pngs/battery_evening_share_20261221/`), not fixed.
 
 ## 2026-12-15 — Futures data updated to 13 Dec 2026
 
