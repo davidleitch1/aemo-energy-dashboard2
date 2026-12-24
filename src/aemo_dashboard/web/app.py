@@ -144,7 +144,7 @@ app = FastAPI(title="NEM Today mockup")
 try:                       # tests import aemo_dashboard.web.app
     from . import pasa_data, pasa_transmission
     from . import battery_tod, demand_tod, network, price_yoy
-    from . import chart_export, station_page
+    from . import chart_export, coal_outages, station_page
     from .half_hour_prices import PRICES_HALF_HOUR, price_source
 except ImportError:        # uvicorn runs `app:app` from this directory
     import pasa_data
@@ -154,6 +154,7 @@ except ImportError:        # uvicorn runs `app:app` from this directory
     import network
     import price_yoy
     import chart_export
+    import coal_outages
     import station_page
     from half_hour_prices import PRICES_HALF_HOUR, price_source
 
@@ -220,6 +221,7 @@ TABS = [
     # legacy_trends_redirect handler below.
     ("curtailment",      "Curtailment",      []),
     ("pasa",             "PASA",             [("now",          "Now & 7 days"),
+                                              ("coal",         "Coal outages"),
                                               ("extended",     "Extended outages"),
                                               ("slippage",     "Return-date changes"),
                                               ("transmission", "Transmission")]),
@@ -765,10 +767,11 @@ def _render_shell(body_html: str) -> str:
   <script>{chart_export.JS}</script>
   <script>{GENERATORS_JS}</script>
   <script>{TABLE_EXPORT_JS}</script>
+  <script>{coal_outages.SORT_JS}</script>
   <script src="https://unpkg.com/tabulator-tables@6.3.1/dist/js/tabulator.min.js"></script>
   <style>{SHELL_CSS}</style>
   <style>{PIVOT_TABULATOR_CSS}</style>
-  <style>{battery_tod.CSS}{demand_tod.CSS}{network.CSS}{price_yoy.CSS}{station_page.CSS}</style>
+  <style>{battery_tod.CSS}{demand_tod.CSS}{network.CSS}{price_yoy.CSS}{station_page.CSS}{coal_outages.CSS}</style>
   <!-- Privacy-friendly analytics by Plausible -->
   <script async src="https://plausible.io/js/pa-SHRLe35GBBWYcyXSqR7pc.js"></script>
   <script>
@@ -9742,6 +9745,37 @@ def _pasa_transmission_content(region: str) -> str:
     return (fresh + '<div class="prices-stack">'
             + "".join(f'{card}{s}</div>' for s in sections)
             + f'{card}{_attribution("AEMO High Impact Outages")}</div></div>')
+
+
+@app.get("/pasa/coal", response_class=HTMLResponse)
+def pasa_coal(request: Request, region: str = "", range: str = "1y",
+              by: str = "station", start: str | None = None,
+              end: str | None = None) -> HTMLResponse:
+    """Coal capacity offline over time and by station (coal_outages module)."""
+    chosen = [r for r in coal_outages.REGIONS if r in region.split(",")] or coal_outages.REGIONS
+    if range not in dict(coal_outages.RANGES) and range != "custom":
+        range = "1y"
+    if by not in dict(coal_outages.VIEWS):
+        by = "station"
+    params = {"region": ",".join(chosen), "range": range, "by": by}
+    if range == "custom":
+        params.update({k: v for k, v in (("start", start), ("end", end)) if v})
+    rest = lambda *drop: {k: v for k, v in params.items() if k not in drop}
+    _, subtabs = TAB_LOOKUP["pasa"]
+    subtab_html = _render_subtab_nav(
+        "pasa", subtabs, "coal",
+        carry_params={"region": chosen[0] if len(chosen) == 1 else "NEM"})
+    strip = _render_selector_strip(
+        _render_region_pills("/pasa/coal", params["region"], rest("region"), multi=True,
+                             regions=coal_outages.REGIONS),
+        _render_range_pills("/pasa/coal", range, rest("range", "start", "end"),
+                            start=start or "", end=end or "", options=coal_outages.RANGES),
+        _render_choice_pills("Rows", coal_outages.VIEWS, by, "/pasa/coal", rest("by"), "by"))
+    body = _render_tab_body(
+        subtab_html, strip + coal_outages.content_html(chosen, range, by, start, end))
+    if _is_htmx(request):
+        return HTMLResponse(body)
+    return HTMLResponse(_render_shell(body))
 
 
 @app.get("/pasa/{sub}", response_class=HTMLResponse)

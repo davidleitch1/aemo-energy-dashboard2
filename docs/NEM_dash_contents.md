@@ -143,6 +143,13 @@ Tile-based grid (3×3). Page-level attribution sits below the grid in
   day-of-year. — `Data: AEMO STTM`
 - [x] **STTM gas demand by hub** — same year-overlay structure per hub. — `Data: AEMO STTM`
 
+## PASA · Coal outages
+`/pasa/coal?region=NSW1,QLD1,VIC1&range=1y&by=station|unit` (ranges 30d, 90d, ytd, 1y, 3y, all, custom)
+
+- **Tiles:** average MW offline, share of coal capacity, planned, unplanned, not in plan, highest day.
+- **Coal capacity offline:** stacked MW by cause, daily, or weekly above 400 days. A dotted line marks where AEMO's stated causes begin.
+- **Average MW offline by station or unit:** click a heading to sort; names open the station page. — `Data: AEMO`
+
 ## Generators
 
 - [x] **Generators pivot table** — Tabulator tree with three
