@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -301,13 +302,19 @@ def _offer_sql(region: str, fuel: str, block: str) -> str:
       ) v GROUP BY 1) GROUP BY ALL"""
 
 
+_ATTACH_LOCK = threading.Lock()
+
+
 def _offers_one(region, fuel, block, s, e) -> list[float] | None:
-    conn = duckdb.connect(BIDS_DB, read_only=True)
-    try:
-        conn.execute(f"ATTACH '{AEMO_DB}' AS a (READ_ONLY)")
-        r = conn.execute(_offer_sql(region, fuel, block), [s, e]).fetchone()
-    finally:
-        conn.close()
+    # Connections to one file share a database inside a worker, so two visitors
+    # would both ATTACH to it and one would fail.
+    with _ATTACH_LOCK:
+        conn = duckdb.connect(BIDS_DB, read_only=True)
+        try:
+            conn.execute(f"ATTACH IF NOT EXISTS '{AEMO_DB}' AS a (READ_ONLY)")
+            r = conn.execute(_offer_sql(region, fuel, block), [s, e]).fetchone()
+        finally:
+            conn.close()
     if r is None or r[0] is None:
         return None
     a0, a50, a100, a300, mx = [float(v) for v in r]

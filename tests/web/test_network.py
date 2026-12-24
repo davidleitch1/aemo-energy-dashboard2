@@ -488,3 +488,14 @@ def test_area_constraints_capped_at_25(dbs):
     h = network.area_html("A1", "30d")
     assert "7 others also bound" in h and h.count(">Y") == 24
     assert "Most frequent constraint:" in h and 'class="mono"' in h
+
+
+# ---- names joined into one cell must come out in a stated order ------------------
+
+def test_joined_names_have_a_stated_order():
+    """DuckDB returns string_agg(DISTINCT ...) in any order unless told, so the
+    same outage could read "A, B" on one load and "B, A" on the next."""
+    import inspect
+    import re
+    calls = re.findall(r"string_agg\(DISTINCT.*?AS \w+", inspect.getsource(network), re.S)
+    assert calls and all("ORDER BY" in c for c in calls), [c[:60] for c in calls if "ORDER BY" not in c]

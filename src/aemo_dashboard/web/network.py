@@ -848,8 +848,9 @@ def area_outages(area_id: str, p: Period, limit: int = 30) -> pd.DataFrame:
     return q("""
         SELECT outageid,
                string_agg(DISTINCT CASE WHEN substationid IN ('N/A', '') THEN NULL
-                                        ELSE substationid END, ', ') AS substation,
-               string_agg(DISTINCT equipmenttype || ' ' || equipmentid, ', ') AS equipment,
+                                        ELSE substationid END, ', ' ORDER BY CASE WHEN substationid IN ('N/A', '') THEN NULL
+                                        ELSE substationid END) AS substation,
+               string_agg(DISTINCT equipmenttype || ' ' || equipmentid, ', ' ORDER BY equipmenttype || ' ' || equipmentid) AS equipment,
                MIN(starttime) AS starttime, MAX(endtime) AS endtime,
                ANY_VALUE(outagestatuscode) AS status, ANY_VALUE(reason) AS reason,
                MAX(n_binding_intervals) AS n
@@ -1252,8 +1253,9 @@ def top_outages(p: Period, region: str, limit: int = 30) -> pd.DataFrame:
         WITH o AS (
             SELECT o.outageid, o.area_id,
                    string_agg(DISTINCT CASE WHEN substationid IN ('N/A', '') THEN NULL
-                                            ELSE substationid END, ', ') AS substation,
-                   string_agg(DISTINCT equipmenttype || ' ' || equipmentid, ', ') AS equipment,
+                                            ELSE substationid END, ', ' ORDER BY CASE WHEN substationid IN ('N/A', '') THEN NULL
+                                            ELSE substationid END) AS substation,
+                   string_agg(DISTINCT equipmenttype || ' ' || equipmentid, ', ' ORDER BY equipmenttype || ' ' || equipmentid) AS equipment,
                    MIN(starttime) AS starttime, MAX(endtime) AS endtime,
                    ANY_VALUE(outagestatuscode) AS status, ANY_VALUE(reason) AS reason,
                    MAX(n_binding_intervals) AS n
@@ -1620,8 +1622,9 @@ def outages_in_progress(now: pd.Timestamp, limit: int = OUTAGE_NOW_CAP) -> pd.Da
         WITH o AS (
             SELECT outageid,
                    string_agg(DISTINCT CASE WHEN substationid IN ('N/A', '') THEN NULL
-                                            ELSE substationid END, ', ') AS substation,
-                   string_agg(DISTINCT equipmenttype || ' ' || equipmentid, ', ') AS equipment,
+                                            ELSE substationid END, ', ' ORDER BY CASE WHEN substationid IN ('N/A', '') THEN NULL
+                                            ELSE substationid END) AS substation,
+                   string_agg(DISTINCT equipmenttype || ' ' || equipmentid, ', ' ORDER BY equipmenttype || ' ' || equipmentid) AS equipment,
                    MIN(starttime) AS starttime, MAX(endtime) AS endtime,
                    ANY_VALUE(outagestatuscode) AS status, ANY_VALUE(reason) AS reason
               FROM network_outagedetail
@@ -1631,7 +1634,7 @@ def outages_in_progress(now: pd.Timestamp, limit: int = OUTAGE_NOW_CAP) -> pd.Da
                AND COALESCE(NULLIF(TRIM(equipmentid), ''), 'N/A') <> 'N/A'
              GROUP BY outageid),
         cs AS (
-            SELECT outageid, string_agg(DISTINCT genconsetid, ', ') AS constraint_set
+            SELECT outageid, string_agg(DISTINCT genconsetid, ', ' ORDER BY genconsetid) AS constraint_set
               FROM network_outageconstraintset
              WHERE startinterval <= ? AND endinterval >= ? GROUP BY outageid)
         SELECT o.*, cs.constraint_set FROM o LEFT JOIN cs USING (outageid)

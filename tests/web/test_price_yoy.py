@@ -207,3 +207,20 @@ def test_price_figure_legend_carries_the_averages():
     assert [t.name for t in plain.data] == ["This period", "A year earlier"]
     nan = price_yoy.price_figure(ser, ser, "all", "t", avgs=(float("nan"), 66.1))
     assert [t.name for t in nan.data] == ["This period", "A year earlier, average $66"]
+
+
+def test_two_visitors_at_once():
+    """Two requests in one worker share DuckDB's cached database, so the second
+    ATTACH used to fail and the page returned a 500."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import duckdb
+    e = pd.Timestamp.now().normalize() - pd.Timedelta(days=2)
+    s = e - pd.Timedelta(days=1)
+    want = price_yoy._offers_one("SA1", "gas", "evening", s, e)
+    assert want
+    # a connection left open keeps the attached database alive between calls
+    with duckdb.connect(price_yoy.BIDS_DB, read_only=True), ThreadPoolExecutor(6) as ex:
+        got = list(ex.map(lambda _: price_yoy._offers_one("SA1", "gas", "evening", s, e),
+                          range(12)))
+    assert all(g == pytest.approx(want) for g in got)
