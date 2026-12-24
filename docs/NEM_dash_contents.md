@@ -169,6 +169,14 @@ Tile-based grid (3×3). Page-level attribution sits below the grid in
 
 ## Station Analysis (deep-link only)
 
+**One unit or one station (since 24 Dec 2026)** also shows, from `web/station_page.py`:
+
+- **Result by unit and loss factors:** revenue = Σ MWh × regional price. After losses = Σ MWh × DLF × TLF × regional price, with the factors in force in each interval. Batteries use separate discharge and charge factors.
+- **Outages** (coal, gas, hydro): MT-PASA episodes, units out now, and capacity less offered availability by day.
+- **Network limits and curtailment:** share of intervals with a binding constraint that limits the unit; constraints by hours.
+- **Offers:** mean MW by hour of day and price band, each offer divided by the unit's TLF, against the same dates a year earlier.
+
+
 - [x] **Output and price time series** — dual-axis chart: generation
   MW (left, green) and RRP $/MWh (right, red). Capacity reference
   line dashed at effective capacity. Resolution tiering: 5-min
