@@ -31,7 +31,20 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **Open:** whether to relabel Batteries-tab Util % as cycles a day (it is discharge ÷ storage per day × 100).
 - **Battery capacity is measured usable capacity (LIVE 12 Dec 2026):** `duid_mapping.capacity_mw` / `storage_mwh` for batteries hold usable MW and MWh; registered values in `*_registered` columns. Nightly `build_battery_capacity.py` 06:20 (gate of five checks; mapping updated only when green). Tables `battery_capacity`, `battery_capacity_monthly` (aemo DB) and `battery_unit5` (bids DB, from 1 Nov 2025). Batteries tab excludes commissioning months and uses monthly usable MWh. Method in SYSTEM.md under `duid_mapping` maintenance; reasoning in the 12 Dec entry. **Open:** flagged units to review (LIMBESS1 537 vs 400 registered, CGBESS01, NESBESS1/2, TB2B1 45 vs 84, three es_unreliable fallbacks ERB02/SMTHBES1/TRGBESS1); nightly job green on all 12 runs 13–24 Dec.
 - **Trends charts (21 Dec):** EWM lines start after a full 30-day span (NEM from 2 Mar 2020); `penetration_tab.py` is patched identically in both checkouts. The thermal vs renewables card is titled "generation" with a "TWh annualised" axis. **Open:** `duid_mapping` lacks eight legacy battery generating DUIDs and mislabels two Bouldercombe DUIDs (21 Dec entry).
+- **Package review (24 Dec, NOT applied):** `snakeplay/AEMO_spot/plans/dashboard_package_review.md` on the Studio. The hourly "data_freshness" lock texts are `monitor_services.py` opening the primary at :30; fix is to read `aemo_readonly.duckdb`. The shared dashboard venv is on July 2025 packages and DuckDB 1.3.2; DuckDB 1.4 support ended 17 Nov 2026. DuckDB 2.0.1 + pandas 2.3.3 + plotly 6.9.0 passes the web tests as today; pandas 3 breaks `outage_table` in `pasa_data.py`.
 - **Generators tab speed (24 Dec, diagnosed, NOT built):** plan in `snakeplay/AEMO_spot/plans/generators_tab_speed.md` on the Studio. **Everything in tmux `services` runs at macOS background priority, about 3x slower than the same code from an ssh shell;** time a page on 5008, not only on a 5099 server started over ssh.
+
+## 2026-12-24 — Python and package review of all dashboards
+
+**Asked.** David: lock texts still arrive regularly; as part of the DuckDB replica review, check Python and package versions on every dashboard and recommend updates.
+
+**Found.** (1) The texts are false alarms: `monitor_services.py` opens `aemo_test.duckdb` at :30 while the collector is writing. 54 in October, 50 in November, 56 in December to date; none since 1 November had another cause. (2) Its IEA check has matched a retired process name since 4 July, and bids, demand forecast and the iOS API are not monitored. (3) Two collector lock failures since 3 December, both `backfill_constraints.py --auto` at 05:30 (10 and 17 Dec). (4) `aemo-energy-dashboard2/.venv` serves five public services on July 2025 packages. (5) The bids and commodities venvs are Intel builds under Rosetta, 40-44 ms against 24 ms on one query. (6) Three `collect_daily.py` runs have been stuck since 19 Nov, 25 Nov and 1 Dec.
+
+**Tested on temporary copies, since deleted.** DuckDB 2.0.1 writes our existing files and 1.3.2/1.4.4/1.5.5 still read them; files newly created by 2.0.1 are unreadable to all three. 2.0.1 still refuses a second process; Quack handled two concurrent writers and a reader.
+
+**Decided.** Nothing yet; nothing live was changed. Recommendation is to keep the cloned replicas, fix the monitor, then upgrade in the order in the plan.
+
+**Open.** David to approve the plan.
 
 ## 2026-12-24 — Generators tab: refining is slow, diagnosis and plan
 
