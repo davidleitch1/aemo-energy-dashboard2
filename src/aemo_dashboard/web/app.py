@@ -426,6 +426,10 @@ h1 .brand { color: var(--teal); }
 # persist across HTMX body swaps. Scoped to #pivot-tabulator so they don't
 # bleed into any future Tabulator instance on other pages.
 PIVOT_TABULATOR_CSS = """
+/* header stays put, rows scroll under it once the table reaches its max height */
+#pivot-tabulator.tabulator { display:flex; flex-direction:column; }
+#pivot-tabulator .tabulator-header { flex:none; }
+#pivot-tabulator .tabulator-tableholder { flex:0 1 auto; min-height:0; overflow:auto; }
 #pivot-tabulator .tabulator {
   background: #fffcf0; font-family: Inter, sans-serif;
   border: 1px solid #e6e4d9; border-radius: 6px;
@@ -675,6 +679,12 @@ PIVOT_TABULATOR_JS = r"""
       // overflow the viewport. Avoids the big empty card that was hiding
       // the lollipop / other content below the pivot.
       maxHeight: "calc(100vh - 280px)",
+      // Draw every row (a few hundred at most) and let the browser scroll.
+      // Drawing only the visible rows under a max height made Tabulator measure
+      // itself, redraw and measure again without end once ~25 rows were open.
+      // Its resize watcher goes too: the window resize listener below does that.
+      renderVertical: "basic",
+      autoResize: false,
       columns: _buildPivotColumns(window._pivotCols),
       // No rowClick handler — every clickable name (DUID, station, group)
       // is an <a> in the cell formatter, so clicks navigate natively.

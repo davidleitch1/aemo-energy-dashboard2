@@ -45,3 +45,10 @@ def test_shell_loads_it_and_the_chart_button_says_download():
     page = web._render_shell("<p>x</p>")
     assert "root.ItkTable = api" in page
     assert "title:'Download'" in page and "Download for article" not in page
+
+
+def test_tabulator_draws_every_row_and_does_not_watch_itself():
+    """Drawing only visible rows under a max height redrew without end on long tables."""
+    js_ = web.PIVOT_TABULATOR_JS
+    assert 'renderVertical: "basic"' in js_ and "autoResize: false" in js_
+    assert 'addEventListener("resize"' in js_
