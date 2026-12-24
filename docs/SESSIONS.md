@@ -32,7 +32,7 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **Battery capacity is measured usable capacity (LIVE 12 Dec 2026):** `duid_mapping.capacity_mw` / `storage_mwh` for batteries hold usable MW and MWh; registered values in `*_registered` columns. Nightly `build_battery_capacity.py` 06:20 (gate of five checks; mapping updated only when green). Tables `battery_capacity`, `battery_capacity_monthly` (aemo DB) and `battery_unit5` (bids DB, from 1 Nov 2025). Batteries tab excludes commissioning months and uses monthly usable MWh. Method in SYSTEM.md under `duid_mapping` maintenance; reasoning in the 12 Dec entry. **Open:** flagged units to review (LIMBESS1 537 vs 400 registered, CGBESS01, NESBESS1/2, TB2B1 45 vs 84, three es_unreliable fallbacks ERB02/SMTHBES1/TRGBESS1); nightly job green on all 12 runs 13–24 Dec.
 - **Trends charts (21 Dec):** EWM lines start after a full 30-day span (NEM from 2 Mar 2020); `penetration_tab.py` is patched identically in both checkouts. The thermal vs renewables card is titled "generation" with a "TWh annualised" axis. **Open:** `duid_mapping` lacks eight legacy battery generating DUIDs and mislabels two Bouldercombe DUIDs (21 Dec entry).
 - **Package review (24 Dec, NOT applied):** `snakeplay/AEMO_spot/plans/dashboard_package_review.md` on the Studio. The hourly "data_freshness" lock texts are `monitor_services.py` opening the primary at :30; fix is to read `aemo_readonly.duckdb`. The shared dashboard venv is on July 2025 packages and DuckDB 1.3.2; DuckDB 1.4 support ended 17 Nov 2026. DuckDB 2.0.1 + pandas 2.3.3 + plotly 6.9.0 passes the web tests as today; pandas 3 breaks `outage_table` in `pasa_data.py`.
-- **Generators tab speed (24 Dec, diagnosed, NOT built):** plan in `snakeplay/AEMO_spot/plans/generators_tab_speed.md` on the Studio. **Everything in tmux `services` runs at macOS background priority, about 3x slower than the same code from an ssh shell;** time a page on 5008, not only on a 5099 server started over ssh.
+- **Generators tab speed (24 Dec): built, NOT live, awaiting David's review.** Branch `generators-client-filter` (86262dc), worktree `~/worktrees/dash-generators`, test server on port 5099. To deploy: merge into `web-dashboard-redesign`, restart `services:1`, stop 5099, remove the worktree. Plan and remaining steps (normal launch priority, stored daily totals) in `snakeplay/AEMO_spot/plans/generators_tab_speed.md` on the Studio. **Everything in tmux `services` runs at macOS background priority, about 3x slower than the same code from an ssh shell;** start a test server through `tmux run-shell` to time it fairly.
 
 ## 2026-12-24 — Python and package review of all dashboards
 
@@ -45,6 +45,18 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 **Decided.** Nothing yet; nothing live was changed. Recommendation is to keep the cloned replicas, fix the monitor, then upgrade in the order in the plan.
 
 **Open.** David to approve the plan.
+
+## 2026-12-24 (evening) — Generators tab: filtering in the browser, 2021–2024 prices corrected
+
+**Asked.** David: do step 1 of the plan and correct the 2021–2024 prices.
+
+**Built (branch `generators-client-filter`, not live).** Flat unit rows go to the browser and `generators_pivot.js` filters, groups and totals them; pills include rather than exclude. SA wind is 2 clicks, no requests, about 33 ms a click. YTD totals match live on all 926 rows. `PRICES_HALF_HOUR` averages the 5-minute rows of Oct 2021 to Jul 2024 for Generators, Station Analysis and Batteries.
+
+**Also fixed.** The table was rebuilt every 30 s by the header clock's htmx event, collapsing open rows (confirmed on live). Group 2 "(none)" had no effect because the empty value was dropped from the link. Back/Forward without an htmx snapshot now gets the full page.
+
+**Effect of the prices.** 5Y total revenue $109.6bn to $109.0bn (−0.6%); 2023 −1.6%; H1 2024 −2.9% (solar −8.3%, batteries −8.4%). 1Y and YTD unchanged.
+
+**Open.** David to review on 5099. The stored `prices30` rows were not changed, so the Prices tab (VWAP by fuel, bands), Generation mix tables and the battery and demand time-of-day pages still use one 5-minute price per half-hour in that window.
 
 ## 2026-12-24 — Generators tab: refining is slow, diagnosis and plan
 
