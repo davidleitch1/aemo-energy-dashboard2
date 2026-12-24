@@ -144,7 +144,7 @@ app = FastAPI(title="NEM Today mockup")
 try:                       # tests import aemo_dashboard.web.app
     from . import pasa_data, pasa_transmission
     from . import battery_tod, demand_tod, network, price_yoy
-    from . import chart_export
+    from . import chart_export, station_page
     from .half_hour_prices import PRICES_HALF_HOUR, price_source
 except ImportError:        # uvicorn runs `app:app` from this directory
     import pasa_data
@@ -154,6 +154,7 @@ except ImportError:        # uvicorn runs `app:app` from this directory
     import network
     import price_yoy
     import chart_export
+    import station_page
     from half_hour_prices import PRICES_HALF_HOUR, price_source
 
 
@@ -327,6 +328,10 @@ h1 .brand { color: var(--teal); }
 }
 @keyframes shimmer { from {background-position: 0 0} to {background-position: 80px 0} }
 .card.htmx-request { opacity: 0.7; transition: opacity 0.2s; }
+.itk-dl-row { text-align: right; margin: 4px 0 0; }
+.itk-dl { background: none; border: 0; padding: 2px 4px; cursor: pointer;
+          font: inherit; font-size: 11px; color: var(--muted); }
+.itk-dl:hover { color: var(--teal); text-decoration: underline; }
 @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
 
 /* ---- Selector strip (region + date range) ---- */
@@ -486,6 +491,7 @@ PIVOT_TABULATOR_CSS = """
 # the column-stacking bug that happened when Tabulator initialised
 # from an inline script in the still-being-laid-out swap.
 GENERATORS_JS = (Path(__file__).parent / "generators_pivot.js").read_text()
+TABLE_EXPORT_JS = (Path(__file__).parent / "table_export.js").read_text()
 
 PIVOT_TABULATOR_JS = r"""
 (function () {
@@ -531,16 +537,16 @@ PIVOT_TABULATOR_JS = r"""
     // its charts are behind a separate link.
     var opens = document.getElementById("gen-range")
               && (d.kind === "station" || d.kind === "group");
-    function _openable(href) {
+    function _openable(href, label) {
       return '<span style="padding-left:' + indent + '">'
            + '<button type="button" class="pivot-toggle ' + cls + '">' + name
            + '</button>' + meta
-           + '<a class="pivot-charts" href="' + href + '">charts ›</a></span>';
+           + '<a class="pivot-charts" href="' + href + '">' + (label || "charts") + ' ›</a></span>';
     }
     if (d.kind === "station") {
       var key = (d.ctx && d.ctx.station) || name;
       if (opens) return _openable("/station-analysis?station="
-                                  + encodeURIComponent(key) + rangeQs);
+                                  + encodeURIComponent(key) + rangeQs, "station");
       return '<span style="padding-left:' + indent + '">'
            + '<a href="/station-analysis?station=' + encodeURIComponent(key)
            +    rangeQs + '" '
@@ -748,10 +754,11 @@ def _render_shell(body_html: str) -> str:
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script>{chart_export.JS}</script>
   <script>{GENERATORS_JS}</script>
+  <script>{TABLE_EXPORT_JS}</script>
   <script src="https://unpkg.com/tabulator-tables@6.3.1/dist/js/tabulator.min.js"></script>
   <style>{SHELL_CSS}</style>
   <style>{PIVOT_TABULATOR_CSS}</style>
-  <style>{battery_tod.CSS}{demand_tod.CSS}{network.CSS}{price_yoy.CSS}</style>
+  <style>{battery_tod.CSS}{demand_tod.CSS}{network.CSS}{price_yoy.CSS}{station_page.CSS}</style>
   <!-- Privacy-friendly analytics by Plausible -->
   <script async src="https://plausible.io/js/pa-SHRLe35GBBWYcyXSqR7pc.js"></script>
   <script>
@@ -4557,8 +4564,8 @@ def _pivot_content(state: dict) -> str:
               f'<script>GenPivot.mount({page_json});</script>'
             + f'<p style="color:{MUTED};font-size:11px;margin:10px 14px 0;'
               f'line-height:1.5">Click a fuel, region, owner or station to '
-              f'open the level below it. Click a DUID, or "charts" on any '
-              f'other row, for its charts and stats; multi-region selections '
+              f'open the level below it. Click a DUID or "station" for '
+              f'that station’s page, or "charts" for a group; multi-region selections '
               f'use a demand-weighted price reference.</p>'
             + _attribution()
             + '</div>'
@@ -4984,9 +4991,9 @@ def _station_stats(duids: list[str], regions: list[str], is_battery: bool,
     sql = f"""
       WITH {price_cte}
       SELECT
-        SUM(GREATEST(g.scadavalue, 0)) * {hours_factor}     AS gen_mwh,
-        SUM(GREATEST(g.scadavalue, 0)
-            * COALESCE({price_col}, 0) * {hours_factor})    AS revenue,
+        COALESCE(SUM(GREATEST(g.scadavalue, 0)) * {hours_factor}, 0)     AS gen_mwh,
+        COALESCE(SUM(GREATEST(g.scadavalue, 0)
+            * COALESCE({price_col}, 0) * {hours_factor}), 0)    AS revenue,
         COUNT(*)                                            AS n_intervals
       FROM {gen_table} g
       LEFT JOIN price_src
@@ -5072,12 +5079,12 @@ def _battery_subject_stats(duids: list[str], storage_mwh: float,
     hours_factor = 0.5 if gen_table == "generation_30min" else 5.0 / 60.0
     sql = f"""
       SELECT
-        SUM(GREATEST(g.scadavalue, 0)) * {hours_factor}     AS discharge_mwh,
-        SUM(GREATEST(-g.scadavalue, 0)) * {hours_factor}    AS charge_mwh,
-        SUM(GREATEST(g.scadavalue, 0)
-            * COALESCE(p.rrp, 0) * {hours_factor})          AS discharge_rev,
-        SUM(GREATEST(-g.scadavalue, 0)
-            * COALESCE(p.rrp, 0) * {hours_factor})          AS charge_cost
+        COALESCE(SUM(GREATEST(g.scadavalue, 0)) * {hours_factor}, 0)     AS discharge_mwh,
+        COALESCE(SUM(GREATEST(-g.scadavalue, 0)) * {hours_factor}, 0)    AS charge_mwh,
+        COALESCE(SUM(GREATEST(g.scadavalue, 0)
+            * COALESCE(p.rrp, 0) * {hours_factor}), 0)          AS discharge_rev,
+        COALESCE(SUM(GREATEST(-g.scadavalue, 0)
+            * COALESCE(p.rrp, 0) * {hours_factor}), 0)          AS charge_cost
       FROM {gen_table} g
       LEFT JOIN duid_mapping d ON g.duid = d.duid
       LEFT JOIN {price_table} p
@@ -5730,6 +5737,8 @@ def _station_content(duids: list[str], kind: str, label: str, meta: dict,
     if not duids:
         return _station_placeholder()
 
+    # One unit or one station (not a fleet) gets the full station page.
+    whole = kind in ("duid", "station")
     s_ts, e_ts, gen_table, price_table, range_label, resample = (
         _station_range_window(range_slug, start, end))
     regions = meta.get("regions") or ([meta["region"]]
@@ -5761,6 +5770,10 @@ def _station_content(duids: list[str], kind: str, label: str, meta: dict,
          else f"{cap:.0f} MW eff. ({float(cap)*24:.0f} MWh storage)"),
         owner or "—",
     ]
+    if kind == "duid" and meta.get("station_name") and _station_units(meta["station_name"]) > 1:
+        subtitle_parts.append(
+            f'<a href="{_build_url("/station-analysis", station=meta["station_name"], range=range_slug, start=start or "", end=end or "")}" '
+            f'style="color:{TEAL}">all of {html_lib.escape(meta["station_name"])}</a>')
     subtitle = " &middot; ".join(subtitle_parts)
 
     # Battery selections get the full economics surface (charge + discharge
@@ -5816,6 +5829,21 @@ def _station_content(duids: list[str], kind: str, label: str, meta: dict,
             "/station-analysis", carry_params or {})
         trend_card_html = f'<div class="card">{trend_inner}</div>'
 
+    units_html = sections_html = ""
+    if whole:
+        units_html = station_page.units_html(
+            duids, bool(meta.get("is_battery")), s_ts, e_ts, gen_table,
+            price_table, range_slug, range_label)
+        window = {k: v for k, v in (carry_params or {}).items()
+                  if k in ("duid", "station", "range", "start", "end")}
+        sections_html = "".join(
+            f'<div class="card netw station-card" '
+            f'hx-get="{html_lib.escape(_build_url(f"/station-analysis/{slug}", **window))}" '
+            f'hx-trigger="load" hx-swap="outerHTML"><h3>{title}</h3>'
+            f'<div class="sub">Loading</div></div>'
+            for slug, title in station_page.SECTIONS
+            if slug != "outages" or _pasa_units()["duid"].isin(duids).any())
+
     return ('<div class="prices-stack">'
             f'<div class="card">'
             + back_link
@@ -5825,13 +5853,42 @@ def _station_content(duids: list[str], kind: str, label: str, meta: dict,
             + stats_html
             + ts_html
             + '</div>'
-            f'<div class="card">' + tod_html + '</div>'
+            + units_html
+            + f'<div class="card">' + tod_html + '</div>'
             + trend_card_html
+            + sections_html
             + '</div>')
 
 
+def _station_units(station: str) -> int:
+    return int(q('SELECT COUNT(*) AS n FROM duid_mapping WHERE "site name" = ?',
+                 [station])["n"].iloc[0])
+
+
+@app.get("/station-analysis/{section}", response_class=HTMLResponse)
+def station_section(section: str, duid: str | None = None,
+                    station: str | None = None, range: str = "30d",
+                    start: str | None = None, end: str | None = None) -> HTMLResponse:
+    """One lazily loaded card of the station page."""
+    title = dict(station_page.SECTIONS).get(section)
+    duids, kind, _, meta = _resolve_station_subject(duid, station)
+    if title is None or not duids:
+        return HTMLResponse("", status_code=404)
+    s_ts, e_ts, _, _, range_label, _ = _station_range_window(range, start, end)
+    if section == "outages":
+        body = station_page.outages_html(duids, _pasa_units(), _get_outage_data(),
+                                         s_ts, e_ts, range, range_label)
+        source = "AEMO PD-PASA, ST-PASA, MT-PASA, offers"
+    elif section == "network":
+        body, source = station_page.network_html(
+            duids, meta.get("fuel") or "", s_ts, e_ts, range), "AEMO"
+    else:
+        body, source = station_page.offers_html(duids, meta.get("fuel") or "", s_ts, e_ts), "AEMO"
+    return HTMLResponse(station_page.card(title, body, source))
+
+
 @app.get("/station-analysis", response_class=HTMLResponse)
-def station_page(request: Request,
+def station_route(request: Request,
                  duid: str | None = None,
                  station: str | None = None,
                  fuel: str | None = None,

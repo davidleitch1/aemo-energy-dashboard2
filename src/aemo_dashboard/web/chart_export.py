@@ -1,4 +1,4 @@
-"""'Download for article' button on every dashboard chart.
+"""'Download' button on every dashboard chart.
 
 Screenshots of dashboard charts carry the cream page, the UI around the
 chart and screen resolution, which look wrong on the white pages of the
@@ -77,7 +77,7 @@ JS = r"""
       });
   }
 
-  var BUTTON={name:'itkExport',title:'Download for article (transparent PNG, up to 2,400 px wide)',
+  var BUTTON={name:'itkExport',title:'Download',
               icon:Plotly.Icons.camera,click:exportFigure};
   function withButton(config,data){
     var c=Object.assign({},config||{});

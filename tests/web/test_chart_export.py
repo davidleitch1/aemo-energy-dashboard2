@@ -1,4 +1,4 @@
-"""The 'Download for article' chart button: script content and page wiring."""
+"""The 'Download' chart button: script content and page wiring."""
 from __future__ import annotations
 
 from aemo_dashboard.web import chart_export
