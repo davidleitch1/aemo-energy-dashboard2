@@ -48,6 +48,14 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Open.** David to approve the plan.
 
+## 2026-12-24 (late) — Generators: Coal + NSW opens to the stations
+
+**Asked.** David: picking Coal and NSW should list the NSW coal stations, then the DUIDs; he only got the total for the fuel.
+
+**Cause.** The new pills narrowed the table to one closed Coal row, and clicking its name opened the fleet charts. Only the small arrow opened it.
+
+**Done (live).** Picked groups and only-row groups start open down to stations; clicking a fuel, region, owner or station name opens the next level; its charts moved to a "charts" link. DUID names still go to charts. Rows the user closes stay closed. Batteries keeps the old behaviour (name goes to charts). Do not make names on Generators navigate again.
+
 ## 2026-12-24 (night) — Generators live, prices corrected everywhere, dashboard at normal priority
 
 **Asked.** David: put Generators live, make the price corrections elsewhere, start the dashboard at normal priority.

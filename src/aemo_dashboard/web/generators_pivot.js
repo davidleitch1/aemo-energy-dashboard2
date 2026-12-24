@@ -62,7 +62,10 @@
   }
 
   // Groups → station → DUID, each level sorted by generation.
-  function buildTree(units, groups, hours) {
+  // `_auto` marks group rows that start open: those whose fuel or region was
+  // picked, and any that is the only row at its level. So Coal + NSW shows the
+  // NSW coal stations straight away.
+  function buildTree(units, groups, hours, picked) {
     var levels = groups.concat(["station", "duid"]);
     function level(rows, depth, ctx, path) {
       var dim = levels[depth], buckets = new Map();
@@ -79,6 +82,8 @@
         node.kind = depth < groups.length ? "group" : dim;
         node.ctx = c;
         node._path = path + "\u0001" + key;
+        node._auto = node.kind === "group" && (buckets.size === 1
+          || !!(picked && picked[dim] && picked[dim].indexOf(key) >= 0));
         if (dim !== "duid") node._children = level(sub, depth + 1, c, node._path);
         nodes.push(node);
       });
@@ -118,17 +123,26 @@
 
   function onPage() { return document.getElementById("gen-range"); }
 
+  // Rows the user opened, and rows that opened by themselves and were closed.
   function rememberExpanded() {
     if (!root._pivotTable || !onPage()) return;
-    var open = new Set();
+    var open = new Set(), closed = new Set();
     (function walk(rows) {
       rows.forEach(function (row) {
-        if (!row.getData()._children || !row.isTreeExpanded()) return;
-        open.add(row.getData()._path);
+        var d = row.getData();
+        if (!d._children) return;
+        if (!row.isTreeExpanded()) { if (d._auto) closed.add(d._path); return; }
+        if (!d._auto) open.add(d._path);
         walk(row.getTreeChildren());
       });
     })(root._pivotTable.getRows());
-    root._pivotExpanded = open;
+    root._pivotOpened = open;
+    root._pivotClosed = closed;
+  }
+
+  function startsOpen(d) {
+    if (root._pivotOpened && root._pivotOpened.has(d._path)) return true;
+    return !!d._auto && !(root._pivotClosed && root._pivotClosed.has(d._path));
   }
 
   function paintPills() {
@@ -152,7 +166,7 @@
   function refreshData() {
     var units = filterUnits(page.units, page.state);
     var stations = new Set(units.map(function (u) { return u.station; }));
-    root._pivotData = buildTree(units, page.state.groups, page.hours);
+    root._pivotData = buildTree(units, page.state.groups, page.hours, page.state);
     root._pivotCols = page.state.cols;
     document.getElementById("gen-subtitle").textContent =
       page.state.groups.map(function (g) { return page.options.group[g]; })
@@ -174,7 +188,7 @@
         next.state[k] = page.state[k];
       });
     } else {
-      root._pivotExpanded = null;
+      root._pivotOpened = root._pivotClosed = null;
     }
     pending = null;
     page = next;
@@ -232,5 +246,6 @@
   });
 
   api.mount = mount;
+  api.startsOpen = startsOpen;
   root.GenPivot = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -463,6 +463,15 @@ PIVOT_TABULATOR_CSS = """
 }
 #pivot-tabulator .pivot-chev { color: #c7c5b8; font-size: 11px; margin-left: 4px; }
 #pivot-tabulator a:hover .pivot-chev { color: #24837b; }
+#pivot-tabulator .pivot-toggle {
+  background: none; border: 0; padding: 0; font: inherit; cursor: pointer;
+}
+#pivot-tabulator .pivot-toggle.pivot-group-label { font-weight: 600; }
+#pivot-tabulator .pivot-toggle:hover { color: #24837b; text-decoration: underline; }
+#pivot-tabulator .pivot-charts {
+  color: #878580; font-size: 11px; margin-left: 10px; text-decoration: none;
+}
+#pivot-tabulator .pivot-charts:hover { color: #24837b; text-decoration: underline; }
 #pivot-tabulator .pivot-n { color: #878580; font-size: 11px; margin-left: 6px; }
 #pivot-selection-plot { margin-top: 12px; }
 #gen-range { display: flex; align-items: center; gap: 10px; }
@@ -518,8 +527,20 @@ PIVOT_TABULATOR_JS = r"""
            +    'class="' + cls + '" style="text-decoration:none;'
            +    'color:inherit">' + name + chev + '</a></span>';
     }
+    // On Generators a group or station name opens the next level down, and
+    // its charts are behind a separate link.
+    var opens = document.getElementById("gen-range")
+              && (d.kind === "station" || d.kind === "group");
+    function _openable(href) {
+      return '<span style="padding-left:' + indent + '">'
+           + '<button type="button" class="pivot-toggle ' + cls + '">' + name
+           + '</button>' + meta
+           + '<a class="pivot-charts" href="' + href + '">charts ›</a></span>';
+    }
     if (d.kind === "station") {
       var key = (d.ctx && d.ctx.station) || name;
+      if (opens) return _openable("/station-analysis?station="
+                                  + encodeURIComponent(key) + rangeQs);
       return '<span style="padding-left:' + indent + '">'
            + '<a href="/station-analysis?station=' + encodeURIComponent(key)
            +    rangeQs + '" '
@@ -537,6 +558,7 @@ PIVOT_TABULATOR_JS = r"""
       if (ctx.owner)  groupQs += "&owner="  + encodeURIComponent(ctx.owner);
       // Strip leading & — query string starts with "?".
       if (groupQs) groupQs = "?" + groupQs.slice(1) + rangeQs;
+      if (opens) return _openable("/station-analysis" + groupQs);
       return '<span style="padding-left:' + indent + '">'
            + '<a href="/station-analysis' + groupQs + '" '
            +    'class="' + cls + '" style="text-decoration:none;'
@@ -582,6 +604,9 @@ PIVOT_TABULATOR_JS = r"""
       title: "Name", field: "label", frozen: true,
       minWidth: 260, widthGrow: 2, headerSort: false,
       formatter: _pivotLabelFmt,
+      cellClick: function (e, cell) {
+        if (e.target.closest(".pivot-toggle")) cell.getRow().treeToggle();
+      },
     }];
     for (var i = 0; i < selectedCols.length; i++) {
       var spec = registry[selectedCols[i]];
@@ -627,10 +652,9 @@ PIVOT_TABULATOR_JS = r"""
     window._pivotTable = new Tabulator("#pivot-tabulator", {
       data: window._pivotData,
       dataTree: true,
-      // Generators keeps its open rows across changes (_pivotExpanded).
+      // Generators decides which rows start open; Batteries starts closed.
       dataTreeStartExpanded: function (row) {
-        return !!(window._pivotExpanded
-                  && window._pivotExpanded.has(row.getData()._path));
+        return GenPivot.startsOpen(row.getData());
       },
       initialSort: window._pivotSort || [],
       placeholder: "No units match this selection.",
@@ -4532,10 +4556,10 @@ def _pivot_content(state: dict) -> str:
               f'<div id="pivot-tabulator" style="margin-top:8px"></div>'
               f'<script>GenPivot.mount({page_json});</script>'
             + f'<p style="color:{MUTED};font-size:11px;margin:10px 14px 0;'
-              f'line-height:1.5">Click any name (underlined on hover) to '
-              f'open its charts and stats. Group rows open as fleet '
-              f'selections; multi-region fleets use a demand-weighted '
-              f'price reference.</p>'
+              f'line-height:1.5">Click a fuel, region, owner or station to '
+              f'open the level below it. Click a DUID, or "charts" on any '
+              f'other row, for its charts and stats; multi-region selections '
+              f'use a demand-weighted price reference.</p>'
             + _attribution()
             + '</div>'
             + '</div>')

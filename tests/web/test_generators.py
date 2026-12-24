@@ -203,3 +203,30 @@ def test_back_button_restore_gets_the_full_page(client):
     assert 'class="tab-nav"' not in client.get("/generators?range=7d", headers=h).text
     h["HX-History-Restore-Request"] = "true"
     assert 'class="tab-nav"' in client.get("/generators?range=7d", headers=h).text
+
+
+def test_picked_groups_open_down_to_stations(client):
+    d = page_data(client.get("/generators?range=7d").text)
+
+    def auto(region, fuel, groups=("fuel", "region")):
+        st = {"region": region, "fuel": fuel}
+        tree = js("G.buildTree(G.filterUnits(D.u, D.s), D.g, D.h, D.s)",
+                  u=d["units"], s=st, g=list(groups), h=d["hours"])
+        out = {}
+
+        def walk(nodes, path):
+            for n in nodes:
+                out[path + (n["label"],)] = n["_auto"]
+                walk(n.get("_children", []), path + (n["label"],))
+        walk(tree, ())
+        return out
+
+    a = auto(["NSW1"], ["Coal"])
+    assert a[("Coal",)] and a[("Coal", "NSW1")]
+    stations = [k for k in a if len(k) == 3]
+    assert ("Coal", "NSW1", "Bayswater") in stations and len(stations) > 3
+    assert not any(a[k] for k in stations)          # DUIDs stay one click away
+    a = auto([], ["Coal"])
+    assert a[("Coal",)] and not a[("Coal", "NSW1")]
+    a = auto([], [])
+    assert not a[("Coal",)] and not a[("Wind",)]
