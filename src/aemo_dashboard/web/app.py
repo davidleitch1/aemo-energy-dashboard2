@@ -1463,6 +1463,31 @@ def _build_tod_chart(regions: list[str], s_ts, e_ts, range_label: str) -> str:
     )
 
 
+RAW_FULL_POINTS = 20_000    # per region: a year of half-hours is drawn in full
+SMOOTH_LINE_POINTS = 2_500  # more than the chart has pixels across
+
+
+def _thin_raw(s: pd.Series) -> pd.Series:
+    """Long raw series: each day's lowest and highest price, at their own times."""
+    if len(s) <= RAW_FULL_POINTS:
+        return s
+    v = s.to_numpy(dtype=float)
+    day = pd.Series(s.index.normalize())
+    ok = pd.Series(v).dropna()
+    groups = ok.groupby(day[ok.index])
+    # A day with no prices keeps one empty point, so the line still breaks there.
+    empty = day[~day.isin(day[ok.index])].drop_duplicates().index
+    keep = np.unique(np.concatenate([groups.idxmin(), groups.idxmax(), empty]).astype(int))
+    return s.iloc[keep]
+
+
+def _thin_smooth(s: pd.Series) -> pd.Series:
+    """Evenly spaced points off a smoothed line, both ends included."""
+    if len(s) <= SMOOTH_LINE_POINTS:
+        return s
+    return s.iloc[np.unique(np.linspace(0, len(s) - 1, SMOOTH_LINE_POINTS).round().astype(int))]
+
+
 def _prices_analysis_content(regions: list[str], range_slug: str, smooth: bool,
                               start: str | None, end: str | None) -> str:
     s_ts, e_ts, table, range_label = _range_window(range_slug, start, end)
@@ -1486,10 +1511,11 @@ def _prices_analysis_content(regions: list[str], range_slug: str, smooth: bool,
     for region in regions:
         if region not in pivot.columns:
             continue
-        raw = pivot[region].to_numpy(dtype=float)
-        y_display = _smooth_region(raw) if smooth else raw
+        raw = pivot[region]
+        line = (_thin_smooth(pd.Series(_smooth_region(raw.to_numpy(dtype=float)), index=raw.index))
+                if smooth else _thin_raw(raw))
         fig.add_trace(go.Scatter(
-            x=pivot.index, y=y_display, name=region, mode="lines",
+            x=line.index, y=line.to_numpy(dtype=float), name=region, mode="lines",
             line=dict(color=REGION_COLORS[region], width=1.8),
             hovertemplate="%{x|%-d %b %H:%M} $%{y:.0f}/MWh<extra></extra>",
         ))
@@ -1505,7 +1531,9 @@ def _prices_analysis_content(regions: list[str], range_slug: str, smooth: bool,
                    autorange=True,
                    title=dict(text="$/MWh", font=dict(size=10, color=MUTED))),
     )
-    note = " &middot; LOESS smoothed" if smooth else " &middot; raw"
+    note = (" &middot; LOESS smoothed" if smooth
+            else " &middot; raw, each day's low and high" if len(pivot) > RAW_FULL_POINTS
+            else " &middot; raw")
     region_list_str = ", ".join(r[:-1] for r in regions)
     chart_title = f"{region_list_str} spot prices &middot; {range_label}{note}"
     div_id = f"plot-prices-{int(datetime.now().timestamp() * 1000)}"
@@ -8456,7 +8484,12 @@ def _smooth_region(y: np.ndarray) -> np.ndarray:
     x = np.arange(len(y))
     if HAS_LOESS and valid.sum() > 10:
         try:
+            # Fitting at every point costs n x n/10. Past a few thousand points
+            # fit about 1,000 of them, a hundredth of the window apart, and
+            # join them with straight lines: the same curve to within 1%.
+            n = len(y)
             out[valid] = lowess(y[valid], x[valid], frac=0.1, it=0,
+                                delta=n / 1000 if n > 5000 else 0.0,
                                 return_sorted=False)
             return out
         except Exception:

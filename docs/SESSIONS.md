@@ -34,9 +34,22 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **Packages (updated 24 Dec):** every dashboard is on native Python 3.13.18 and DuckDB 2.0.1; the collector (`aemo-data-updater`, DuckDB 1.4.4) is the one left, due from 31 Dec. The five shared-environment services run from `aemo-energy-dashboard2/.venv313` (pins in `requirements-venv313.txt`; the old `.venv` and `uv.lock` are the rollback). pandas stays below 3 there: `outage_table` in `pasa_data.py` breaks. **Files newly created by DuckDB 2.0.1 cannot be opened by the collector's 1.4.4 or the monitor's 1.3.2**; existing files are fine. Plan and progress: `snakeplay/AEMO_spot/plans/dashboard_package_review.md` on the Studio.
 - **Generators tab (LIVE 24 Dec 18:40 AEDT):** filters, groups and totals in the browser (`web/generators_pivot.js`); only range changes call the server. **Half-hour prices** for Oct 2021 to Jul 2024 are averaged through `web/half_hour_prices.py` on every web page. Not built: stored daily totals (5Y now loads in about 1 s). The other tmux services still run at background priority.
 - **Station page (LIVE 24 Dec 21:43 AEDT):** `/station-analysis?station=…` or `?duid=…` (`web/station_page.py`) adds result by unit before and after losses, six years of loss factors, outages (coal, gas, hydro), network limits and offers. The last three are separate requests, `/station-analysis/{outages,network,offers}`. Fleet views (fuel/region/owner) are unchanged. Loss factors come from `data/loss_factors.parquet`, written by the Sunday `refresh_duid_mapping.py`. **The rest of the dashboard still shows revenue at the regional price, before losses.**
+- **Price Analysis over long ranges (LIVE 24 Dec, late):** smoothing fits about 1,000 points and joins them (`_smooth_region`, only above 5,000 points); smoothed lines are sent as 2,500 points; raw lines above 20,000 points per region (All, long custom ranges) are sent as each day's low and high, and the chart title says so. Remaining time on All is the price-by-fuel table query, about 2 s.
 - **Table download (LIVE 24 Dec):** every table has a Download button giving a transparent PNG (`web/table_export.js`). David does not want CSV or copy buttons. Class `itk-no-download` opts a table out.
 - **Tests:** `tests/web` needs the settings in `~/aemo_production/aemo-energy-dashboard2/.env` loaded (`set -a; . …/.env; set +a`) or the four Trends tests error in a worktree.
 - **launchd start confirmed by a real reboot (24 Dec 21:36):** a power cut restarted .68, .69 and .71 together; the dashboard came up under launchd 12 seconds after .71 booted.
+
+## 2026-12-24 (late night) — Price Analysis: five regions, All, smoothed from 71 s to about 3 s
+
+**Asked.** David: do the Price Analysis fix.
+
+**Cause.** LOESS with a window of a tenth of the series, fitted at all 122,396 points per region, so the work grows with the square of the range. The page also sent every point (20 MB).
+
+**Produced.** See the state block. Page size 0.5 MB smoothed, 0.9 MB raw. `tests/web/test_price_analysis_speed.py` (10 tests).
+
+**Checked.** Against the exact fit on real prices: largest difference $0.51/MWh over one year (SA) and $0.05 over all time (NSW, SA). Raw high and low of each region unchanged. Series of 5,000 points or fewer are fitted exactly as before, so the Today and Stack charts are unaffected.
+
+**Limit.** Zooming into raw All shows each day's low and high only; use a range of a year or less for every half-hour.
 
 ## 2026-12-24 (night) — One page per station; Download under every table
 
@@ -48,7 +61,7 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Corrected, do not undo.** The Generators and Batteries tables use `renderVertical: "basic"` with `autoResize: false`. With a max height, Tabulator's default renderer redrew without end once about 25 rows were open. This was live from the afternoon's Generators change (NSW solar: stack overflow) and froze the tab once a button sat under the table. HPRG1 (no data in the range) no longer errors.
 
-**Open.** Whether Batteries rows should open like Generators rows. Price Analysis with five regions, All and smoothing still takes about 70 s. Every active unit has a loss factor in AEMO's November file; a unit newer than the latest file shows a note instead. Phone width: the range buttons run off the side of the station page.
+**Open.** Whether Batteries rows should open like Generators rows. Every active unit has a loss factor in AEMO's November file; a unit newer than the latest file shows a note instead. Phone width: the range buttons run off the side of the station page.
 
 ## 2026-12-24 (package update) — Every dashboard except the collector moved to Python 3.13 and DuckDB 2.0.1
 
