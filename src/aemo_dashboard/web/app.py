@@ -145,6 +145,7 @@ try:                       # tests import aemo_dashboard.web.app
     from . import pasa_data, pasa_transmission
     from . import battery_tod, demand_tod, network, price_yoy
     from . import chart_export
+    from .half_hour_prices import PRICES_HALF_HOUR, price_source
 except ImportError:        # uvicorn runs `app:app` from this directory
     import pasa_data
     import pasa_transmission
@@ -153,6 +154,7 @@ except ImportError:        # uvicorn runs `app:app` from this directory
     import network
     import price_yoy
     import chart_export
+    from half_hour_prices import PRICES_HALF_HOUR, price_source
 
 
 def q(sql: str, params: list | None = None) -> pd.DataFrame:
@@ -463,6 +465,9 @@ PIVOT_TABULATOR_CSS = """
 #pivot-tabulator a:hover .pivot-chev { color: #24837b; }
 #pivot-tabulator .pivot-n { color: #878580; font-size: 11px; margin-left: 6px; }
 #pivot-selection-plot { margin-top: 12px; }
+#gen-range { display: flex; align-items: center; gap: 10px; }
+#gen-loading { display: none; font-size: 12px; color: #878580; }
+#gen-loading.htmx-request { display: inline; }
 """
 
 # Pivot-table Tabulator builder. Lives in the shell so HTMX swaps just emit
@@ -471,6 +476,8 @@ PIVOT_TABULATOR_CSS = """
 # on the new body, so the container's measured width is real — fixing
 # the column-stacking bug that happened when Tabulator initialised
 # from an inline script in the still-being-laid-out swap.
+GENERATORS_JS = (Path(__file__).parent / "generators_pivot.js").read_text()
+
 PIVOT_TABULATOR_JS = r"""
 (function () {
   function _pivotLabelFmt(cell) {
@@ -601,6 +608,11 @@ PIVOT_TABULATOR_JS = r"""
       return;
     }
     if (!window._pivotData || !window._pivotCols) return;
+    // afterSettle fires for every swap on the page, including the header
+    // clock every 30 s. Rebuilding then would collapse the user's open rows.
+    if (window._pivotTable && window._pivotBuiltFor === window._pivotData
+        && window._pivotBuiltCols === window._pivotCols
+        && window._pivotTable.element === container) return;
     if (typeof Tabulator === "undefined") {
       // Tabulator JS hasn't loaded yet — retry after one more frame.
       requestAnimationFrame(buildPivotTable);
@@ -610,10 +622,18 @@ PIVOT_TABULATOR_JS = r"""
       try { window._pivotTable.destroy(); } catch (e) {}
       window._pivotTable = null;
     }
+    window._pivotBuiltFor = window._pivotData;
+    window._pivotBuiltCols = window._pivotCols;
     window._pivotTable = new Tabulator("#pivot-tabulator", {
       data: window._pivotData,
       dataTree: true,
-      dataTreeStartExpanded: false,
+      // Generators keeps its open rows across changes (_pivotExpanded).
+      dataTreeStartExpanded: function (row) {
+        return !!(window._pivotExpanded
+                  && window._pivotExpanded.has(row.getData()._path));
+      },
+      initialSort: window._pivotSort || [],
+      placeholder: "No units match this selection.",
       dataTreeBranchElement: '<span style="color:#878580;margin-right:4px">│</span>',
       dataTreeCollapseElement: '<span style="color:#24837b;cursor:pointer;margin-right:4px;font-weight:700">▾</span>',
       dataTreeExpandElement: '<span style="color:#24837b;cursor:pointer;margin-right:4px;font-weight:700">▸</span>',
@@ -703,6 +723,7 @@ def _render_shell(body_html: str) -> str:
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script>{chart_export.JS}</script>
+  <script>{GENERATORS_JS}</script>
   <script src="https://unpkg.com/tabulator-tables@6.3.1/dist/js/tabulator.min.js"></script>
   <style>{SHELL_CSS}</style>
   <style>{PIVOT_TABULATOR_CSS}</style>
@@ -742,7 +763,10 @@ def _render_shell(body_html: str) -> str:
 
 
 def _is_htmx(request: Request) -> bool:
-    return request.headers.get("HX-Request") == "true"
+    """True when only the tab body is wanted. A Back/Forward that htmx has no
+    snapshot for replaces the whole <body>, so it needs the full page."""
+    return (request.headers.get("HX-Request") == "true"
+            and request.headers.get("HX-History-Restore-Request") != "true")
 
 
 # ----------------------------------------------------------------------------
@@ -986,44 +1010,6 @@ PIVOT_FUEL_TO_RAW = {
 }
 
 
-def _render_pivot_group_pills(base_url: str, slot: int, active: str | None,
-                              disabled_dims: set[str],
-                              other_params: dict) -> str:
-    """One ordered group slot. `slot` is 1/2/3; `active` is the dim slug
-    selected for this slot (or None for slot 3 which can be empty).
-    `disabled_dims` lists dims chosen in earlier slots — clicking them is a
-    no-op (visually greyed). For slot ≥2 a '(none)' pill is offered so the
-    user can drop the slot entirely."""
-    pills = []
-    if slot >= 2:
-        params = dict(other_params, **{f"g{slot}": ""})
-        url = _build_url(base_url, **params)
-        cls = "pill active" if not active else "pill"
-        pills.append(
-            f'<button class="{cls}" '
-            f'hx-get="{url}" hx-target="#tab-body" hx-push-url="true">'
-            f'(none)</button>'
-        )
-    for slug, label in PIVOT_DIMS:
-        is_active = slug == active
-        is_disabled = slug in disabled_dims and not is_active
-        if is_disabled:
-            pills.append(f'<button class="pill disabled" disabled>{label}</button>')
-            continue
-        params = dict(other_params, **{f"g{slot}": slug})
-        url = _build_url(base_url, **params)
-        cls = "pill active" if is_active else "pill"
-        pills.append(
-            f'<button class="{cls}" '
-            f'hx-get="{url}" hx-target="#tab-body" hx-push-url="true">'
-            f'{label}</button>'
-        )
-    return (f'<div class="pill-bar">'
-            f'<span class="pill-bar-label">Group {slot}</span>'
-            f'<div class="pill-group">{"".join(pills)}</div>'
-            f'</div>')
-
-
 def _render_pivot_range_pills(base_url: str, active: str,
                               other_params: dict,
                               start: str = "", end: str = "") -> str:
@@ -1079,59 +1065,24 @@ def _render_pivot_range_pills(base_url: str, active: str,
             f'</div>')
 
 
-def _render_pivot_column_pills(base_url: str, active_cols: list[str],
-                               other_params: dict) -> str:
-    """Multi-select column toggles. Last-on column cannot be toggled off."""
-    selected = set(active_cols)
+def _render_gen_pills(label: str, kind: str, options: list[tuple[str, str]],
+                      active: list[str], slot: int | None = None,
+                      disabled: list[str] | None = None) -> str:
+    """Generators pills handled in the browser by generators_pivot.js: no
+    hx-get. `active` holds the lit values ("" lights All / (none))."""
+    slot_attr = "" if slot is None else f' data-slot="{slot}"'
     pills = []
-    for slug, label, _desc in PIVOT_COLUMNS:
-        is_active = slug in selected
-        if is_active and len(selected) > 1:
-            new_set = selected - {slug}
-        elif is_active:
-            new_set = selected
-        else:
-            new_set = selected | {slug}
-        new_param = ",".join(s for s, _, _ in PIVOT_COLUMNS if s in new_set)
-        params = dict(other_params, cols=new_param)
-        url = _build_url(base_url, **params)
-        cls = "pill active" if is_active else "pill"
+    for val, text in options:
+        on, off = val in active, val in (disabled or [])
+        cls = "pill" + (" active" if on else "") + (" disabled" if off else "")
         pills.append(
-            f'<button class="{cls}" '
-            f'hx-get="{url}" hx-target="#tab-body" hx-push-url="true">'
-            f'{label}</button>'
-        )
+            f'<button type="button" class="{cls}" data-gen="{kind}" '
+            f'data-val="{val}"{slot_attr} aria-pressed="{str(on).lower()}"'
+            f'{" disabled" if off else ""}>{text}</button>')
+    box = "pill-toggles" if slot is None else "pill-group"
     return (f'<div class="pill-bar">'
-            f'<span class="pill-bar-label">Columns</span>'
-            f'<div class="pill-toggles">{"".join(pills)}</div>'
-            f'</div>')
-
-
-def _render_pivot_fuel_pills(base_url: str, active_fuels: list[str],
-                             other_params: dict) -> str:
-    """Multi-select fuel filter (display-fuel groups)."""
-    selected = set(active_fuels)
-    pills = []
-    for code, label in PIVOT_FUEL_GROUPS:
-        is_active = code in selected
-        if is_active and len(selected) > 1:
-            new_set = selected - {code}
-        elif is_active:
-            new_set = selected
-        else:
-            new_set = selected | {code}
-        new_param = ",".join(c for c, _ in PIVOT_FUEL_GROUPS if c in new_set)
-        params = dict(other_params, fuel=new_param)
-        url = _build_url(base_url, **params)
-        cls = "pill active" if is_active else "pill"
-        pills.append(
-            f'<button class="{cls}" '
-            f'hx-get="{url}" hx-target="#tab-body" hx-push-url="true">'
-            f'{label}</button>'
-        )
-    return (f'<div class="pill-bar">'
-            f'<span class="pill-bar-label">Fuel</span>'
-            f'<div class="pill-toggles">{"".join(pills)}</div>'
+            f'<span class="pill-bar-label">{label}</span>'
+            f'<div class="{box}">{"".join(pills)}</div>'
             f'</div>')
 
 
@@ -1307,7 +1258,7 @@ def _vwap_by_fuel_region(regions: list[str], s_ts, e_ts) -> pd.DataFrame:
                    SUM(g.gen_mw * p.rrp) AS num,
                    SUM(g.gen_mw)         AS denom
               FROM g
-              JOIN prices30 p
+              JOIN {PRICES_HALF_HOUR} p
                 ON p.settlementdate = g.settlementdate
                AND p.regionid       = g.region
              WHERE g.gen_mw > 0
@@ -1416,7 +1367,7 @@ def _build_tod_chart(regions: list[str], s_ts, e_ts, range_label: str) -> str:
     df = q(
         f"""SELECT EXTRACT(HOUR FROM settlementdate) AS hour,
                    regionid, AVG(rrp) AS mean_price
-              FROM {table}
+              FROM {price_source(table)}
              WHERE settlementdate >= ? AND settlementdate < ?
                AND regionid IN ({region_list})
              GROUP BY hour, regionid
@@ -1477,7 +1428,7 @@ def _prices_analysis_content(regions: list[str], range_slug: str, smooth: bool,
     region_list = ",".join(f"'{r}'" for r in regions)
 
     df = q(
-        f"""SELECT settlementdate, regionid, rrp FROM {table}
+        f"""SELECT settlementdate, regionid, rrp FROM {price_source(table)}
             WHERE regionid IN ({region_list})
               AND settlementdate >= ? AND settlementdate < ?
             ORDER BY settlementdate""",
@@ -1580,7 +1531,7 @@ def _build_accurate_band_data(regions: list[str], s_ts, e_ts) -> pd.DataFrame:
                          WHEN p.rrp >= 1000                   THEN 'Above $1000'
                          ELSE NULL
                        END AS band
-                  FROM prices30 p
+                  FROM {PRICES_HALF_HOUR} p
                   JOIN demand30 d
                     ON p.settlementdate = d.settlementdate
                    AND p.regionid       = d.regionid
@@ -1726,7 +1677,7 @@ def _prices_bands_content(regions: list[str], range_slug: str,
     s_ts, e_ts, table, range_label = _range_window(range_slug, start, end)
     region_list = ",".join(f"'{r}'" for r in regions)
     df = q(
-        f"""SELECT settlementdate, regionid, rrp FROM {table}
+        f"""SELECT settlementdate, regionid, rrp FROM {price_source(table)}
             WHERE regionid IN ({region_list})
               AND settlementdate >= ? AND settlementdate < ?
             ORDER BY settlementdate""",
@@ -1932,7 +1883,7 @@ def _compare_tod_profile(region: str, s_ts, e_ts):
                            THEN 1 ELSE 0 END)          AS hh,
                    SUM(p.rrp * d.demand)               AS num,
                    SUM(d.demand)                       AS den
-              FROM prices30 p
+              FROM {PRICES_HALF_HOUR} p
               JOIN demand30 d
                 ON p.settlementdate = d.settlementdate
                AND p.regionid       = d.regionid
@@ -2593,7 +2544,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
         )
         SELECT a.settlementdate, a.region, a.fuel, a.gen_mw, p.rrp
           FROM agg a
-          JOIN prices30 p ON p.settlementdate = a.settlementdate
+          JOIN {PRICES_HALF_HOUR} p ON p.settlementdate = a.settlementdate
                           AND p.regionid       = a.region
     """
     gen = q(gen_sql, [s_ts, e_ts])
@@ -2605,7 +2556,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
                SUM(GREATEST(r.power, 0)) AS gen_mw,
                p.rrp
           FROM rooftop30 r
-          JOIN prices30 p ON p.settlementdate = r.settlementdate
+          JOIN {PRICES_HALF_HOUR} p ON p.settlementdate = r.settlementdate
                           AND p.regionid       = r.regionid
          WHERE {roof_region_filter.replace('regionid', 'r.regionid')}
            AND r.settlementdate >= ? AND r.settlementdate < ?
@@ -2636,7 +2587,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
                      GROUP BY settlementdate
                 )
                 SELECT t.settlementdate, t.net_mw, p.rrp
-                  FROM t JOIN prices30 p
+                  FROM t JOIN {PRICES_HALF_HOUR} p
                     ON p.settlementdate = t.settlementdate
                    AND p.regionid       = '{region}'
             """
@@ -2705,7 +2656,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
         nem_p_sql = f"""
             SELECT p.settlementdate,
                    SUM(p.rrp * d.demand) / NULLIF(SUM(d.demand), 0) AS rrp
-              FROM prices30 p
+              FROM {PRICES_HALF_HOUR} p
               JOIN demand30 d
                 ON p.settlementdate = d.settlementdate
                AND p.regionid       = d.regionid
@@ -2716,7 +2667,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
         price_df = q(nem_p_sql, [s_ts, e_ts])
     else:
         price_df = q(
-            f"""SELECT settlementdate, rrp FROM prices30
+            f"""SELECT settlementdate, rrp FROM {PRICES_HALF_HOUR}
                 WHERE {price_region_filter}
                   AND settlementdate >= ? AND settlementdate < ?""",
             [s_ts, e_ts],
@@ -2872,7 +2823,7 @@ def _generation_price_chart(region: str, range_slug: str,
         region_list = f"('{region}')"
 
     df = q(
-        f"""SELECT settlementdate, regionid, rrp FROM {table}
+        f"""SELECT settlementdate, regionid, rrp FROM {price_source(table)}
             WHERE regionid IN {region_list}
               AND settlementdate >= ? AND settlementdate < ?
             ORDER BY settlementdate""",
@@ -3033,11 +2984,11 @@ def _generation_tod_content(region: str, range_slug: str,
 
     # Price per hour-of-day. Single region = its RRP mean; NEM = demand-weighted.
     if is_nem:
-        price_sql = """
+        price_sql = f"""
             WITH nem AS (
                 SELECT p.settlementdate,
                        SUM(p.rrp * d.demand) / NULLIF(SUM(d.demand), 0) AS rrp
-                  FROM prices30 p
+                  FROM {PRICES_HALF_HOUR} p
                   JOIN demand30 d
                     ON p.settlementdate = d.settlementdate
                    AND p.regionid       = d.regionid
@@ -3055,7 +3006,7 @@ def _generation_tod_content(region: str, range_slug: str,
         price_df = q(
             f"""SELECT EXTRACT(HOUR FROM settlementdate) AS hour,
                        AVG(rrp) AS rrp
-                  FROM prices30
+                  FROM {PRICES_HALF_HOUR}
                  WHERE regionid = '{region}'
                    AND settlementdate >= ? AND settlementdate < ?
                  GROUP BY hour
@@ -4492,13 +4443,13 @@ def _pivot_range_window(range_slug: str, start: str | None = None,
     return end_ts - timedelta(days=365), end_ts, "last 12 months"
 
 
-def _pivot_query(s_ts: pd.Timestamp, e_ts: pd.Timestamp,
-                 regions: list[str], fuels_raw: list[str]) -> pd.DataFrame:
-    """One DUID-level aggregate row over the window. Filters happen in SQL
-    so we never bring more than the window's worth of pre-filtered DUIDs
-    back. Discharge-only for batteries (GREATEST(scada, 0))."""
-    region_in = ", ".join(f"'{r}'" for r in regions)
-    fuel_in = ", ".join(f"'{f}'" for f in fuels_raw)
+def _pivot_query(s_ts: pd.Timestamp, e_ts: pd.Timestamp) -> pd.DataFrame:
+    """One DUID-level aggregate row over the window, for every region and
+    fuel the tab offers; the browser does the filtering. Discharge-only for
+    batteries (GREATEST(scada, 0))."""
+    region_in = ", ".join(f"'{r}'" for r in REGION_ORDER)
+    fuel_in = ", ".join(f"'{f}'" for raws in PIVOT_FUEL_TO_RAW.values()
+                        for f in raws)
     sql = f"""
       SELECT
         COALESCE(NULLIF(d.region, ''), 'Unknown')        AS region,
@@ -4513,7 +4464,7 @@ def _pivot_query(s_ts: pd.Timestamp, e_ts: pd.Timestamp,
         COUNT(*)                                          AS n_intervals
       FROM generation_30min g
       LEFT JOIN duid_mapping d ON g.duid = d.duid
-      LEFT JOIN prices_30min p
+      LEFT JOIN {PRICES_HALF_HOUR} p
         ON g.settlementdate = p.settlementdate
         AND d.region = p.regionid
       WHERE g.settlementdate >= ? AND g.settlementdate < ?
@@ -4541,153 +4492,45 @@ def _pivot_query(s_ts: pd.Timestamp, e_ts: pd.Timestamp,
     return df
 
 
-# ── Tree builder ────────────────────────────────────────────────────────────
-# Build nested rows: groups → station → DUID. At every level we carry
-# generation, revenue, capacity totals so a collapsed parent still shows
-# numbers. Price and utilisation are derived AT the parent level from the
-# pooled sums (not averaged from children).
+# ── Content + route ─────────────────────────────────────────────────────────
+# The page carries one flat row per DUID. generators_pivot.js filters, groups
+# and totals them, so only a change of date range comes back here.
 
-def _agg_node(rows: pd.DataFrame, hours: float, label: str,
-              kind: str, ctx: dict) -> dict:
-    """Aggregate one set of leaf rows into a single tree node payload.
-    `kind` is 'group' / 'station' / 'duid' so the front end can style
-    parents vs leaves. `ctx` carries the filter context for click handlers."""
-    gen_mwh = float(rows["gen_mwh"].sum())
-    revenue = float(rows["revenue"].sum())
-    cap_mw = float(rows["effective_cap_mw"].sum()) if kind != "duid" \
-             else float(rows["effective_cap_mw"].iloc[0])
-    price = (revenue / gen_mwh) if gen_mwh > 0 else None
-    util_denom = cap_mw * hours
-    util_pct = (gen_mwh / util_denom * 100) if util_denom > 0 else None
-    n_duids = int(rows["duid"].nunique()) if kind != "duid" else 1
-    return {
-        "label":   label,
-        "kind":    kind,
-        "ctx":     ctx,
-        "gen_gwh": round(gen_mwh / 1000.0),
-        "rev_m":   round(revenue / 1_000_000.0),
-        "price":   round(price) if price is not None else None,
-        "util":    round(util_pct) if util_pct is not None else None,
-        "cap_mw":  round(cap_mw),
-        "n_items": n_duids,
-    }
-
-
-def _build_pivot_tree(df: pd.DataFrame, group_dims: list[str],
-                      hours: float) -> list[dict]:
-    """Recursive group → station → DUID tree. `group_dims` is the ordered
-    list of chosen group columns (subset of region/fuel/owner)."""
+def _pivot_units(df: pd.DataFrame) -> list[dict]:
+    """Flat per-DUID rows for the browser, unrounded so totals are exact."""
     if df.empty:
         return []
-    # Always station as the level above DUID.
-    def recurse(sub: pd.DataFrame, remaining: list[str], ctx: dict,
-                depth: int) -> list[dict]:
-        if not remaining:
-            # Group by station, then DUID under each station.
-            station_nodes = []
-            for station, srows in sub.groupby("station_name", sort=False):
-                station_ctx = dict(ctx, station=station)
-                duid_children = []
-                for _, drow in srows.sort_values("gen_mwh",
-                                                 ascending=False).iterrows():
-                    duid_ctx = dict(station_ctx, duid=drow["duid"])
-                    one = pd.DataFrame([drow])
-                    duid_children.append(_agg_node(
-                        one, hours, drow["duid"], "duid", duid_ctx))
-                node = _agg_node(srows, hours, station, "station", station_ctx)
-                node["_children"] = duid_children
-                station_nodes.append(node)
-            station_nodes.sort(key=lambda n: n["gen_gwh"], reverse=True)
-            return station_nodes
-
-        dim = remaining[0]
-        rest = remaining[1:]
-        nodes = []
-        # Use display-fuel name for the fuel dim, otherwise the raw value.
-        for key, grp in sub.groupby(dim, sort=False):
-            sub_ctx = dict(ctx, **{dim: key})
-            children = recurse(grp, rest, sub_ctx, depth + 1)
-            node = _agg_node(grp, hours, str(key), "group", sub_ctx)
-            node["_children"] = children
-            nodes.append(node)
-        nodes.sort(key=lambda n: n["gen_gwh"], reverse=True)
-        return nodes
-
-    return recurse(df, group_dims, {}, 0)
+    return [
+        {"duid": r.duid, "station": r.station_name, "owner": r.owner,
+         "region": r.region, "fuel": r.fuel, "mwh": round(float(r.gen_mwh), 3),
+         "rev": round(float(r.revenue), 2),
+         "cap": round(float(r.effective_cap_mw), 4)}
+        for r in df.itertuples(index=False)
+    ]
 
 
-# ── Content + route ─────────────────────────────────────────────────────────
-
-def _pivot_content(g_dims: list[str], cols: list[str], range_slug: str,
-                   regions: list[str], fuels: list[str],
-                   start: str | None = None, end: str | None = None) -> str:
-    s_ts, e_ts, range_label = _pivot_range_window(range_slug, start, end)
-    hours = max((e_ts - s_ts).total_seconds() / 3600.0, 1e-9)
-
-    fuels_raw = []
-    for disp in fuels:
-        fuels_raw.extend(PIVOT_FUEL_TO_RAW.get(disp, []))
-    if not fuels_raw:
-        # Empty fuel filter ⇒ no data; bail with a friendly card.
-        return ('<div class="prices-stack"><div class="card">'
-                + _card_h3("Generators")
-                + '<p style="padding:14px;color:#878580">'
-                  'No fuels selected.</p>'
-                + '</div></div>')
-
-    df = _pivot_query(s_ts, e_ts, regions, fuels_raw)
-    if df.empty:
-        return ('<div class="prices-stack"><div class="card">'
-                + _card_h3(f"Generators &middot; {range_label}")
-                + '<p style="padding:14px;color:#878580">'
-                  f'No generation data for the selected window '
-                  f'({s_ts:%d %b %Y} → {e_ts:%d %b %Y}).</p>'
-                + '</div></div>')
-
-    tree = _build_pivot_tree(df, g_dims, hours)
-
-    title_chain = " → ".join(
-        dict(PIVOT_DIMS)[d] for d in g_dims) or "—"
-    n_duids = df["duid"].nunique()
-    n_stations = df["station_name"].nunique()
-    subtitle = (f"{title_chain} → Station → DUID &middot; "
-                f"{n_stations:,} stations / {n_duids:,} DUIDs &middot; "
-                f"{range_label} ({s_ts:%d %b %Y} → {e_ts:%d %b %Y})")
-
-    # The shell's PIVOT_TABULATOR_JS owns the construction (timed off
-    # htmx:afterSettle so layout is done). We just stash the data + the
-    # column-toggle selection as globals and emit the container shells;
-    # the shell handler picks them up.
-    tree_json = json.dumps(tree, default=lambda v: None)
-    cols_json = json.dumps(cols)
-
-    # Carry the current pivot range/start/end to the cell formatter so the
-    # anchors point at /station-analysis with the same window — the user
-    # doesn't lose their place when they drill in.
-    range_q = json.dumps(range_slug)
-    start_q = json.dumps(start or "")
-    end_q   = json.dumps(end or "")
-
-    table_html = f"""
-<div id="pivot-tabulator" style="margin-top:8px"></div>
-<script>
-  window._pivotData = {tree_json};
-  window._pivotCols = {cols_json};
-  window._pivotRange = {range_q};
-  window._pivotStart = {start_q};
-  window._pivotEnd   = {end_q};
-  if (typeof window._buildPivotTable === "function") {{
-    requestAnimationFrame(window._buildPivotTable);
-  }}
-</script>
-"""
-
+def _pivot_content(state: dict) -> str:
+    s_ts, e_ts, range_label = _pivot_range_window(
+        state["range"], state["start"], state["end"])
+    page = {
+        "units": _pivot_units(_pivot_query(s_ts, e_ts)),
+        "hours": max((e_ts - s_ts).total_seconds() / 3600.0, 1e-9),
+        "rangeText": f"{range_label} ({s_ts:%d %b %Y} → {e_ts:%d %b %Y})",
+        "options": {"group": dict(PIVOT_DIMS),
+                    "cols": [slug for slug, _, _ in PIVOT_COLUMNS],
+                    "region": REGION_ORDER,
+                    "fuel": [code for code, _ in PIVOT_FUEL_GROUPS]},
+        "state": state,
+    }
+    # "<" is escaped so no name or parameter can close the script element.
+    page_json = json.dumps(page, separators=(",", ":")).replace("<", "\\u003c")
     return ('<div class="prices-stack">'
             '<div class="card">'
             + _card_h3(f"Generators &middot; {range_label}")
-            + f'<p style="color:{MUTED};font-size:12px;margin:0 0 8px 14px">'
-              f'{subtitle}</p>'
-            + table_html
+            + f'<p id="gen-subtitle" style="color:{MUTED};font-size:12px;'
+              f'margin:0 0 8px 14px"></p>'
+              f'<div id="pivot-tabulator" style="margin-top:8px"></div>'
+              f'<script>GenPivot.mount({page_json});</script>'
             + f'<p style="color:{MUTED};font-size:11px;margin:10px 14px 0;'
               f'line-height:1.5">Click any name (underlined on hover) to '
               f'open its charts and stats. Group rows open as fleet '
@@ -4704,9 +4547,7 @@ def generators_page(request: Request,
                cols: str = "gwh,rev,price,util,cap",
                range: str = "1y",
                start: str | None = None, end: str | None = None,
-               region: str = "NSW1,QLD1,SA1,TAS1,VIC1",
-               fuel: str = "Coal,Gas,Hydro,Wind,Solar,Battery Storage,"
-                            "Biomass,Other",
+               region: str = "", fuel: str = "",
                ) -> HTMLResponse:
     valid_dims = {slug for slug, _ in PIVOT_DIMS}
 
@@ -4727,58 +4568,48 @@ def generators_page(request: Request,
     if range not in valid_ranges:
         range = "1y"
 
-    region_list = [r for r in (region or "").split(",") if r in REGION_ORDER]
-    if not region_list:
-        region_list = REGION_ORDER[:]
-    region_param = ",".join(r for r in REGION_ORDER if r in region_list)
+    # Region and fuel are "include" lists. Empty, or every option, is All.
+    def _included(raw: str, options: list[str]) -> list[str]:
+        asked = (raw or "").split(",")
+        chosen = [o for o in options if o in asked]
+        return [] if len(chosen) == len(options) else chosen
 
-    valid_fuels = {code for code, _ in PIVOT_FUEL_GROUPS}
-    fuel_list = [f for f in (fuel or "").split(",") if f in valid_fuels]
-    if not fuel_list:
-        fuel_list = [code for code, _ in PIVOT_FUEL_GROUPS]
-    fuel_param = ",".join(code for code, _ in PIVOT_FUEL_GROUPS
-                          if code in fuel_list)
+    region_list = _included(region, REGION_ORDER)
+    fuel_list = _included(fuel, [code for code, _ in PIVOT_FUEL_GROUPS])
+    custom = range == "custom"
+    state = {"groups": g_dims, "cols": selected_cols, "range": range,
+             "region": region_list, "fuel": fuel_list,
+             "start": (start or "") if custom else "",
+             "end": (end or "") if custom else ""}
 
-    base_params = {
-        "g1": g_dims[0] if len(g_dims) > 0 else "",
-        "g2": g_dims[1] if len(g_dims) > 1 else "",
-        "g3": g_dims[2] if len(g_dims) > 2 else "",
-        "cols": ",".join(selected_cols),
-        "range": range,
-        "region": region_param,
-        "fuel": fuel_param,
-    }
-    if start: base_params["start"] = start
-    if end:   base_params["end"] = end
-    base_url = "/generators"
+    group_bars = []
+    for slot in (0, 1, 2):
+        lit = g_dims[slot] if slot < len(g_dims) else ""
+        options = ([("", "(none)")] if slot else []) + PIVOT_DIMS
+        group_bars.append(_render_gen_pills(
+            f"Group {slot + 1}", "group", options, [lit], slot=slot,
+            disabled=[d for d in g_dims[:slot] if d != lit]))
 
-    def _other(*excl: str) -> dict:
-        return {k: v for k, v in base_params.items() if k not in excl}
-
+    # hx-sync: a newer range click cancels the one still loading.
+    range_bar = ('<div id="gen-range" hx-sync="this:replace" '
+                 'hx-indicator="#gen-loading">'
+                 + _render_pivot_range_pills("/generators", range, {},
+                                             start=state["start"],
+                                             end=state["end"])
+                 + '<span id="gen-loading">Loading…</span></div>')
     selectors = _render_selector_strip(
-        _render_pivot_group_pills(base_url, 1,
-                                   g_dims[0] if len(g_dims) > 0 else None,
-                                   set(),
-                                   _other("g1")),
-        _render_pivot_group_pills(base_url, 2,
-                                   g_dims[1] if len(g_dims) > 1 else None,
-                                   {g_dims[0]} if g_dims else set(),
-                                   _other("g2")),
-        _render_pivot_group_pills(base_url, 3,
-                                   g_dims[2] if len(g_dims) > 2 else None,
-                                   set(g_dims[:2]),
-                                   _other("g3")),
-        _render_pivot_range_pills(base_url, range,
-                                  _other("range", "start", "end"),
-                                  start=start or "", end=end or ""),
-        _render_region_pills(base_url, region_param,
-                             _other("region"), multi=True),
-        _render_pivot_fuel_pills(base_url, fuel_list, _other("fuel")),
-        _render_pivot_column_pills(base_url, selected_cols, _other("cols")),
+        *group_bars, range_bar,
+        _render_gen_pills(
+            "Region", "region",
+            [("", "All")] + [(r, _region_display(r)) for r in REGION_ORDER],
+            region_list or [""]),
+        _render_gen_pills("Fuel", "fuel", [("", "All")] + PIVOT_FUEL_GROUPS,
+                          fuel_list or [""]),
+        _render_gen_pills("Columns", "cols",
+                          [(slug, label) for slug, label, _ in PIVOT_COLUMNS],
+                          selected_cols),
     )
-    content = _pivot_content(g_dims, selected_cols, range,
-                             region_list, fuel_list, start, end)
-    body = _render_tab_body("", selectors + content)
+    body = _render_tab_body("", selectors + _pivot_content(state))
     if _is_htmx(request):
         return HTMLResponse(body)
     return HTMLResponse(_render_shell(body))
@@ -4993,6 +4824,7 @@ def _price_join_sql(price_table: str, regions: list[str],
     which is the standard NEM-wide reference price aggregation. The demand
     weights come from demand30; for 5-min source data we keep the 30-min
     demand weights since they're the only ones with the right cadence."""
+    price_table = price_source(price_table)
     if len(regions) == 1:
         cte = f"""
           price_src AS (
@@ -5211,6 +5043,7 @@ def _battery_subject_stats(duids: list[str], storage_mwh: float,
     for multi-region fleet selections."""
     if not duids:
         return {}
+    price_table = price_source(price_table)
     duid_in = ", ".join(f"'{d}'" for d in duids)
     hours_factor = 0.5 if gen_table == "generation_30min" else 5.0 / 60.0
     sql = f"""
@@ -5569,7 +5402,7 @@ def _load_battery_daily_trend(duids: list[str],
         COUNT(*)                               AS n_rows
       FROM generation_30min g
       LEFT JOIN duid_mapping d ON g.duid = d.duid
-      LEFT JOIN prices_30min p
+      LEFT JOIN {PRICES_HALF_HOUR} p
         ON g.settlementdate = p.settlementdate
         AND d.region = p.regionid
       WHERE g.duid IN ({duid_in})
@@ -6091,11 +5924,11 @@ def _parse_futures_contracts(columns) -> dict:
 
 def _load_futures_spot_weekly() -> dict:
     """Weekly mean spot price per region for the 'futures vs spot' chart."""
-    df = q("""
+    df = q(f"""
         SELECT date_trunc('week', settlementdate) AS week,
                REPLACE(regionid, '1', '') AS region,
                AVG(rrp) AS avg_price
-        FROM prices_30min
+        FROM {PRICES_HALF_HOUR}
         WHERE regionid IN ('NSW1','QLD1','SA1','VIC1')
         GROUP BY 1, 2
         ORDER BY 1
@@ -6658,7 +6491,7 @@ def _battery_query(s_ts: pd.Timestamp, e_ts: pd.Timestamp,
     sql = f"""
       WITH price_src AS (
         SELECT settlementdate, regionid, rrp
-        FROM prices_30min
+        FROM {PRICES_HALF_HOUR}
         WHERE regionid IN ({region_in})
       )
       SELECT
@@ -6765,7 +6598,7 @@ def _battery_agg_node(rows: pd.DataFrame, hours: float, label: str,
 
 def _build_battery_tree(df: pd.DataFrame, group_dims: list[str],
                         hours: float) -> list[dict]:
-    """Like _build_pivot_tree but using the battery aggregator. Group dims
+    """Nested group → station → DUID rows for the batteries table. Group dims
     are picked from Region / Owner (no Fuel since locked to Battery)."""
     if df.empty:
         return []

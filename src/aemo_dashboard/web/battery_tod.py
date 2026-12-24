@@ -24,6 +24,11 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+try:
+    from .half_hour_prices import PRICES_HALF_HOUR
+except ImportError:        # uvicorn runs `app:app` from this directory
+    from half_hour_prices import PRICES_HALF_HOUR
+
 DB_PATH = "/Users/davidleitch/aemo_production/data/aemo_readonly.duckdb"
 NEM_TZ = timezone(timedelta(hours=10))
 
@@ -107,7 +112,7 @@ def load_profile(region: str, s_ts: pd.Timestamp, e_ts: pd.Timestamp
                    SUM(GREATEST(-mw, 0) * p.rrp) AS chg_val,
                    SUM(GREATEST(mw, 0)  * LEAST(p.rrp, {PRICE_CAP})) AS dis_val_cap,
                    SUM(GREATEST(-mw, 0) * LEAST(p.rrp, {PRICE_CAP})) AS chg_val_cap
-              FROM g JOIN prices30 p
+              FROM g JOIN {PRICES_HALF_HOUR} p
                 ON p.settlementdate = g.ts AND p.regionid = g.region
              GROUP BY g.ts
         ),
@@ -136,7 +141,7 @@ def load_profile(region: str, s_ts: pd.Timestamp, e_ts: pd.Timestamp
                        SUM(p.rrp * d.demand) / NULLIF(SUM(d.demand), 0) AS rrp,
                        SUM(LEAST(p.rrp, {PRICE_CAP}) * d.demand)
                            / NULLIF(SUM(d.demand), 0) AS rrp_cap
-                  FROM prices30 p JOIN demand30 d
+                  FROM {PRICES_HALF_HOUR} p JOIN demand30 d
                     ON p.settlementdate = d.settlementdate
                    AND p.regionid = d.regionid
                  WHERE p.regionid IN {MAINLAND}
@@ -151,7 +156,7 @@ def load_profile(region: str, s_ts: pd.Timestamp, e_ts: pd.Timestamp
         spot = q(f"""
             SELECT strftime(settlementdate, '%H:%M') AS slot, AVG(rrp) AS spot,
                    AVG(LEAST(rrp, {PRICE_CAP})) AS spot_plot
-              FROM prices30
+              FROM {PRICES_HALF_HOUR}
              WHERE regionid = '{region}'
                AND settlementdate >= ? AND settlementdate < ?
              GROUP BY slot
