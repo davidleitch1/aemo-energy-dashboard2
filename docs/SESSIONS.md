@@ -48,7 +48,7 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Corrected, do not undo.** The Generators and Batteries tables use `renderVertical: "basic"` with `autoResize: false`. With a max height, Tabulator's default renderer redrew without end once about 25 rows were open. This was live from the afternoon's Generators change (NSW solar: stack overflow) and froze the tab once a button sat under the table. HPRG1 (no data in the range) no longer errors.
 
-**Open.** Whether Batteries rows should open like Generators rows. Price Analysis with five regions, All and smoothing still takes about 70 s. Seven new units had no loss factor in AEMO's November file at first check (one, MVSES1, has since shown one); the page says so. Phone width: the range buttons run off the side of the station page.
+**Open.** Whether Batteries rows should open like Generators rows. Price Analysis with five regions, All and smoothing still takes about 70 s. Every active unit has a loss factor in AEMO's November file; a unit newer than the latest file shows a note instead. Phone width: the range buttons run off the side of the station page.
 
 ## 2026-12-24 (package update) — Every dashboard except the collector moved to Python 3.13 and DuckDB 2.0.1
 
