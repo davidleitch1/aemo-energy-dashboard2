@@ -48,6 +48,16 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Open.** David to approve the plan.
 
+## 2026-12-24 (review) — Whole-dashboard review: what to add, and wider access
+
+**Asked.** David: what would make the dashboard more useful, including if it were made more widely available. Suggestions only; nothing built.
+
+**Measured on live.** `nemgen.itkservices2.com` answers with no login. 20 clients requesting pages with no pauses: 18 pages/s, median 1.0 s, 95th percentile 3.2 s, no errors. Prices › Price Analysis with five regions, All and smoothing on takes 71 s and returns 20 MB (LOESS on every half-hour; one region unsmoothed takes 0.4 s). A stray quote in `region` or `duid` returned 200 on 20 pages; that is not a security review. `/docs` is public.
+
+**Futures.** ASX Energy website terms (12 June 2026) bar republishing without written consent, and Datacentre terms clause 3.3 bars display. The public Futures tab uses settlement prices exported from NEMreview. Raised with David.
+
+**Suggested order.** (1) Futures behind a login or consent obtained; cap the All range; page caching. (2) CSV and copy on every table, data download on every chart, rename the chart button. (3) One page per station joining outages, constraints, bids and curtailment. (4) Daily "what changed" page. (5) Emissions; loss factors in station revenue (revenue is generation x regional price today). (6) If promoted: serve from a machine other than .71, which is also the collector and the Tailscale subnet router.
+
 ## 2026-12-24 (late) — Generators: Coal + NSW opens to the stations
 
 **Asked.** David: picking Coal and NSW should list the NSW coal stations, then the DUIDs; he only got the total for the fuel.
