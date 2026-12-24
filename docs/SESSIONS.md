@@ -31,10 +31,35 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **Open:** whether to relabel Batteries-tab Util % as cycles a day (it is discharge ÷ storage per day × 100).
 - **Battery capacity is measured usable capacity (LIVE 12 Dec 2026):** `duid_mapping.capacity_mw` / `storage_mwh` for batteries hold usable MW and MWh; registered values in `*_registered` columns. Nightly `build_battery_capacity.py` 06:20 (gate of five checks; mapping updated only when green). Tables `battery_capacity`, `battery_capacity_monthly` (aemo DB) and `battery_unit5` (bids DB, from 1 Nov 2025). Batteries tab excludes commissioning months and uses monthly usable MWh. Method in SYSTEM.md under `duid_mapping` maintenance; reasoning in the 12 Dec entry. **Open:** flagged units to review (LIMBESS1 537 vs 400 registered, CGBESS01, NESBESS1/2, TB2B1 45 vs 84, three es_unreliable fallbacks ERB02/SMTHBES1/TRGBESS1); nightly job green on all 12 runs 13–24 Dec.
 - **Trends charts (21 Dec):** EWM lines start after a full 30-day span (NEM from 2 Mar 2020); `penetration_tab.py` is patched identically in both checkouts. The thermal vs renewables card is titled "generation" with a "TWh annualised" axis. **Open:** `duid_mapping` lacks eight legacy battery generating DUIDs and mislabels two Bouldercombe DUIDs (21 Dec entry).
-- **Package review (24 Dec, NOT applied):** `snakeplay/AEMO_spot/plans/dashboard_package_review.md` on the Studio. The hourly "data_freshness" lock texts are `monitor_services.py` opening the primary at :30; fix is to read `aemo_readonly.duckdb`. The shared dashboard venv is on July 2025 packages and DuckDB 1.3.2; DuckDB 1.4 support ended 17 Nov 2026. DuckDB 2.0.1 + pandas 2.3.3 + plotly 6.9.0 passes the web tests as today; pandas 3 breaks `outage_table` in `pasa_data.py`.
+- **Packages (updated 24 Dec):** every dashboard is on native Python 3.13.18 and DuckDB 2.0.1; the collector (`aemo-data-updater`, DuckDB 1.4.4) is the one left, due from 31 Dec. The five shared-environment services run from `aemo-energy-dashboard2/.venv313` (pins in `requirements-venv313.txt`; the old `.venv` and `uv.lock` are the rollback). pandas stays below 3 there: `outage_table` in `pasa_data.py` breaks. **Files newly created by DuckDB 2.0.1 cannot be opened by the collector's 1.4.4 or the monitor's 1.3.2**; existing files are fine. Plan and progress: `snakeplay/AEMO_spot/plans/dashboard_package_review.md` on the Studio.
 - **Generators tab (LIVE 24 Dec 18:40 AEDT):** filters, groups and totals in the browser (`web/generators_pivot.js`); only range changes call the server. **Half-hour prices** for Oct 2021 to Jul 2024 are averaged through `web/half_hour_prices.py` on every web page. Not built: stored daily totals (5Y now loads in about 1 s). The other tmux services still run at background priority.
 - **Open (found 24 Dec, both older than this work):** Prices › Year on year can return an error when two requests hit one worker at once (DuckDB "already attached", `price_yoy.py`); Station Analysis errors for a unit with no data in the range (HPRG1, NaN in the battery tiles).
 - **Open:** the launchd start has not been through a real reboot; the tmux fallback was tested.
+
+## 2026-12-24 (package update) — Every dashboard except the collector moved to Python 3.13 and DuckDB 2.0.1
+
+**Asked:** carry out the package review in its suggested order.
+
+**Method:** each app ran old and new side by side on spare ports against live data, and every reachable page was compared by value; Panel pages were compared in a browser.
+
+**Done**
+- Monitor (`~/tmux_files/monitor_services.py`): reads `aemo_readonly.duckdb`, so the hourly lock texts should stop; IEA check matches the real process; bids, demand forecast and iOS API added (the API is healthy when it answers 401). Tests in `test_monitor_services.py`. The false IEA alert open since 4 Jul was cleared.
+- Shared environment `.venv313`: NEM dashboard, gauge, spot prices, IEA, iOS API. Launch lines changed in `start_services.sh`, `restart_dashboards.sh`, `start_dashboard.sh`, the plist and `iea_dashboard/run.sh` (backups `*.bak_20261224_venv313`). Spot prices no longer starts through `uv run`, which would have reset the packages to `uv.lock`.
+- `nem_bids_app`, `intl_energy`, `aemo-demand-forecast` rebuilt at the same `.venv` path; old ones kept as `.venv_x86_20261224` / `.venv_20261224_old`. The first two were Intel builds. Isso: mistune 3.4.0, werkzeug 3.1.9. On .68: Django 6.0.11, `ai_indicators` and `itk-dash-fastapi` rebuilt.
+- Gallery (karenleitch.com): own native environment, 13 paintings added, filters re-set by eye, Recently Added button.
+
+**Faults found on the way**
+- Year on year prices returned a 500 when two visitors hit one worker at once (`ATTACH` clash in `price_yoy.py`). It happened on the old packages too. Fixed with a lock and `IF NOT EXISTS`.
+- Network tables joined names in no stated order (`string_agg(DISTINCT ...)`). Fixed; keep an `ORDER BY` in any new one.
+- Spot prices: Matplotlib 3.11 refuses the Mac window backend on worker threads, and Panel 1.12 changed default table styles. `display_spot.py` now sets both itself.
+- Three `collect_daily.py` runs in `intl_energy` had hung since 19 Nov, 25 Nov and 1 Dec on akshare calls with no timeout. Ended; the calls now give up after 120 s (daily) and 60 s (weekly).
+
+**Not done / open**
+- Collector environment: from 31 Dec, after a week of the above running.
+- The 00:15 restart and a reboot have not yet run with the new launch lines.
+- iOS API: `API_TOKENS_FILE` is not set, so it accepts any token. Cloudflare Access refuses outside callers (403), so this matters only on the machine itself.
+- 10 of 274 iOS API tests fail on old and new packages alike: the test fixture lacks `scada5`.
+- `~/Library/LaunchAgents/com.itkservices.aemo-api.plist` (not loaded) still names the old `.venv`.
 
 ## 2026-12-24 — Python and package review of all dashboards
 
