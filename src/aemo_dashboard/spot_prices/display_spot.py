@@ -1,5 +1,7 @@
 import pandas as pd
 import panel as pn
+import matplotlib
+matplotlib.use("Agg")  # draw off screen: charts are made on worker threads
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import time
@@ -153,7 +155,8 @@ def open_parquet_file(path):
 styles = [
     dict(selector="caption",
          props=[("text-align", "left"),
-                ("font-size", "150%"),
+                ("font-size", "18px"),
+                ("line-height", "25.7px"),
                 ("color", FLEXOKI_PAPER),
                 ("background-color", FLEXOKI_ACCENT['cyan']),
                 ("caption-side", "top"),
@@ -166,6 +169,8 @@ styles = [
          props=[("background-color", FLEXOKI_BASE[50]),
                 ("border-bottom", f"1px solid {FLEXOKI_BASE[150]}"),
                 ("font-size", "14px"),
+                ("font-weight", "bold"),
+                ("line-height", "normal"),
                 ("color", FLEXOKI_BLACK),
                 ("padding", "8px")]),
     dict(selector="tr",
@@ -174,6 +179,8 @@ styles = [
                 ("color", FLEXOKI_BLACK)]),
     dict(selector="td",
          props=[("font-size", "14px"),
+                ("line-height", "normal"),
+                ("border-bottom", "none"),
                 ("padding", "6px 8px")]),
     dict(selector="th.col_heading",
          props=[("color", FLEXOKI_PAPER),
