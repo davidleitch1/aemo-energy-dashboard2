@@ -145,6 +145,7 @@ try:                       # tests import aemo_dashboard.web.app
     from . import pasa_data, pasa_transmission
     from . import battery_tod, demand_tod, network, price_yoy
     from . import chart_export
+    from .half_hour_prices import PRICES_HALF_HOUR, price_source
 except ImportError:        # uvicorn runs `app:app` from this directory
     import pasa_data
     import pasa_transmission
@@ -153,6 +154,7 @@ except ImportError:        # uvicorn runs `app:app` from this directory
     import network
     import price_yoy
     import chart_export
+    from half_hour_prices import PRICES_HALF_HOUR, price_source
 
 
 def q(sql: str, params: list | None = None) -> pd.DataFrame:
@@ -162,26 +164,6 @@ def q(sql: str, params: list | None = None) -> pd.DataFrame:
         return conn.execute(sql, params or []).df()
     finally:
         conn.close()
-
-
-# prices30 holds raw 5-minute prices, six per half-hour, from 1 Oct 2021 to
-# 04:30 on 1 Jul 2024. Joining it to 30-minute generation on the timestamp picks
-# only the last of the six, so those rows are averaged to the half-hour here.
-# Outside that window each row is already the half-hour price and is used as is.
-# Any query that prices 30-minute generation should read from this.
-PRICES_HALF_HOUR = """(
-    SELECT settlementdate, regionid, rrp FROM prices_30min
-     WHERE settlementdate <= TIMESTAMP '2021-10-01 00:00:00'
-        OR settlementdate >  TIMESTAMP '2024-07-01 04:30:00'
-    UNION ALL
-    SELECT time_bucket(INTERVAL 30 MINUTE, settlementdate - INTERVAL 1 SECOND)
-             + INTERVAL 30 MINUTE AS settlementdate,
-           regionid, AVG(rrp) AS rrp
-      FROM prices_30min
-     WHERE settlementdate >  TIMESTAMP '2021-10-01 00:00:00'
-       AND settlementdate <= TIMESTAMP '2024-07-01 04:30:00'
-     GROUP BY 1, 2
-)"""
 
 
 def _has_battery_monthly() -> bool:
@@ -1276,7 +1258,7 @@ def _vwap_by_fuel_region(regions: list[str], s_ts, e_ts) -> pd.DataFrame:
                    SUM(g.gen_mw * p.rrp) AS num,
                    SUM(g.gen_mw)         AS denom
               FROM g
-              JOIN prices30 p
+              JOIN {PRICES_HALF_HOUR} p
                 ON p.settlementdate = g.settlementdate
                AND p.regionid       = g.region
              WHERE g.gen_mw > 0
@@ -1385,7 +1367,7 @@ def _build_tod_chart(regions: list[str], s_ts, e_ts, range_label: str) -> str:
     df = q(
         f"""SELECT EXTRACT(HOUR FROM settlementdate) AS hour,
                    regionid, AVG(rrp) AS mean_price
-              FROM {table}
+              FROM {price_source(table)}
              WHERE settlementdate >= ? AND settlementdate < ?
                AND regionid IN ({region_list})
              GROUP BY hour, regionid
@@ -1446,7 +1428,7 @@ def _prices_analysis_content(regions: list[str], range_slug: str, smooth: bool,
     region_list = ",".join(f"'{r}'" for r in regions)
 
     df = q(
-        f"""SELECT settlementdate, regionid, rrp FROM {table}
+        f"""SELECT settlementdate, regionid, rrp FROM {price_source(table)}
             WHERE regionid IN ({region_list})
               AND settlementdate >= ? AND settlementdate < ?
             ORDER BY settlementdate""",
@@ -1549,7 +1531,7 @@ def _build_accurate_band_data(regions: list[str], s_ts, e_ts) -> pd.DataFrame:
                          WHEN p.rrp >= 1000                   THEN 'Above $1000'
                          ELSE NULL
                        END AS band
-                  FROM prices30 p
+                  FROM {PRICES_HALF_HOUR} p
                   JOIN demand30 d
                     ON p.settlementdate = d.settlementdate
                    AND p.regionid       = d.regionid
@@ -1695,7 +1677,7 @@ def _prices_bands_content(regions: list[str], range_slug: str,
     s_ts, e_ts, table, range_label = _range_window(range_slug, start, end)
     region_list = ",".join(f"'{r}'" for r in regions)
     df = q(
-        f"""SELECT settlementdate, regionid, rrp FROM {table}
+        f"""SELECT settlementdate, regionid, rrp FROM {price_source(table)}
             WHERE regionid IN ({region_list})
               AND settlementdate >= ? AND settlementdate < ?
             ORDER BY settlementdate""",
@@ -1901,7 +1883,7 @@ def _compare_tod_profile(region: str, s_ts, e_ts):
                            THEN 1 ELSE 0 END)          AS hh,
                    SUM(p.rrp * d.demand)               AS num,
                    SUM(d.demand)                       AS den
-              FROM prices30 p
+              FROM {PRICES_HALF_HOUR} p
               JOIN demand30 d
                 ON p.settlementdate = d.settlementdate
                AND p.regionid       = d.regionid
@@ -2562,7 +2544,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
         )
         SELECT a.settlementdate, a.region, a.fuel, a.gen_mw, p.rrp
           FROM agg a
-          JOIN prices30 p ON p.settlementdate = a.settlementdate
+          JOIN {PRICES_HALF_HOUR} p ON p.settlementdate = a.settlementdate
                           AND p.regionid       = a.region
     """
     gen = q(gen_sql, [s_ts, e_ts])
@@ -2574,7 +2556,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
                SUM(GREATEST(r.power, 0)) AS gen_mw,
                p.rrp
           FROM rooftop30 r
-          JOIN prices30 p ON p.settlementdate = r.settlementdate
+          JOIN {PRICES_HALF_HOUR} p ON p.settlementdate = r.settlementdate
                           AND p.regionid       = r.regionid
          WHERE {roof_region_filter.replace('regionid', 'r.regionid')}
            AND r.settlementdate >= ? AND r.settlementdate < ?
@@ -2605,7 +2587,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
                      GROUP BY settlementdate
                 )
                 SELECT t.settlementdate, t.net_mw, p.rrp
-                  FROM t JOIN prices30 p
+                  FROM t JOIN {PRICES_HALF_HOUR} p
                     ON p.settlementdate = t.settlementdate
                    AND p.regionid       = '{region}'
             """
@@ -2674,7 +2656,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
         nem_p_sql = f"""
             SELECT p.settlementdate,
                    SUM(p.rrp * d.demand) / NULLIF(SUM(d.demand), 0) AS rrp
-              FROM prices30 p
+              FROM {PRICES_HALF_HOUR} p
               JOIN demand30 d
                 ON p.settlementdate = d.settlementdate
                AND p.regionid       = d.regionid
@@ -2685,7 +2667,7 @@ def _generation_fuel_stats(region: str, s_ts, e_ts) -> tuple[list[dict], dict]:
         price_df = q(nem_p_sql, [s_ts, e_ts])
     else:
         price_df = q(
-            f"""SELECT settlementdate, rrp FROM prices30
+            f"""SELECT settlementdate, rrp FROM {PRICES_HALF_HOUR}
                 WHERE {price_region_filter}
                   AND settlementdate >= ? AND settlementdate < ?""",
             [s_ts, e_ts],
@@ -2841,7 +2823,7 @@ def _generation_price_chart(region: str, range_slug: str,
         region_list = f"('{region}')"
 
     df = q(
-        f"""SELECT settlementdate, regionid, rrp FROM {table}
+        f"""SELECT settlementdate, regionid, rrp FROM {price_source(table)}
             WHERE regionid IN {region_list}
               AND settlementdate >= ? AND settlementdate < ?
             ORDER BY settlementdate""",
@@ -3002,11 +2984,11 @@ def _generation_tod_content(region: str, range_slug: str,
 
     # Price per hour-of-day. Single region = its RRP mean; NEM = demand-weighted.
     if is_nem:
-        price_sql = """
+        price_sql = f"""
             WITH nem AS (
                 SELECT p.settlementdate,
                        SUM(p.rrp * d.demand) / NULLIF(SUM(d.demand), 0) AS rrp
-                  FROM prices30 p
+                  FROM {PRICES_HALF_HOUR} p
                   JOIN demand30 d
                     ON p.settlementdate = d.settlementdate
                    AND p.regionid       = d.regionid
@@ -3024,7 +3006,7 @@ def _generation_tod_content(region: str, range_slug: str,
         price_df = q(
             f"""SELECT EXTRACT(HOUR FROM settlementdate) AS hour,
                        AVG(rrp) AS rrp
-                  FROM prices30
+                  FROM {PRICES_HALF_HOUR}
                  WHERE regionid = '{region}'
                    AND settlementdate >= ? AND settlementdate < ?
                  GROUP BY hour
@@ -4842,8 +4824,7 @@ def _price_join_sql(price_table: str, regions: list[str],
     which is the standard NEM-wide reference price aggregation. The demand
     weights come from demand30; for 5-min source data we keep the 30-min
     demand weights since they're the only ones with the right cadence."""
-    if price_table == "prices_30min":
-        price_table = PRICES_HALF_HOUR
+    price_table = price_source(price_table)
     if len(regions) == 1:
         cte = f"""
           price_src AS (
@@ -5062,8 +5043,7 @@ def _battery_subject_stats(duids: list[str], storage_mwh: float,
     for multi-region fleet selections."""
     if not duids:
         return {}
-    if price_table == "prices_30min":
-        price_table = PRICES_HALF_HOUR
+    price_table = price_source(price_table)
     duid_in = ", ".join(f"'{d}'" for d in duids)
     hours_factor = 0.5 if gen_table == "generation_30min" else 5.0 / 60.0
     sql = f"""
@@ -5944,11 +5924,11 @@ def _parse_futures_contracts(columns) -> dict:
 
 def _load_futures_spot_weekly() -> dict:
     """Weekly mean spot price per region for the 'futures vs spot' chart."""
-    df = q("""
+    df = q(f"""
         SELECT date_trunc('week', settlementdate) AS week,
                REPLACE(regionid, '1', '') AS region,
                AVG(rrp) AS avg_price
-        FROM prices_30min
+        FROM {PRICES_HALF_HOUR}
         WHERE regionid IN ('NSW1','QLD1','SA1','VIC1')
         GROUP BY 1, 2
         ORDER BY 1
