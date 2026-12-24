@@ -4,7 +4,7 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 
 **Protocol.** Start any dashboard or collector session by reading `docs/SYSTEM.md` (how the system runs now), then the state block and the last two entries here. When a session changes how something runs, rewrite the affected part of SYSTEM.md. End it by appending an entry at the top of the log and rewriting the state block. Each entry is a handoff: what was asked, what was produced, what was decided and why, what was corrected and must not be undone, what is open.
 
-## State now (21 Dec 2026)
+## State now (24 Dec 2026)
 
 - **Dashboard code:** `~/aemo-redesign` on .71 (davidleitch@192.168.68.71), branch `web-dashboard-redesign`, remote `davidleitch1/aemo-energy-dashboard2`. The whole app is one file, `src/aemo_dashboard/web/app.py` (~9,000 lines). Tests for the web app are in `tests/web/`; run with `/Users/davidleitch/aemo_production/aemo-energy-dashboard2/.venv/bin/python -m pytest tests/web -q` from the repo root.
 - **Live service:** tmux `services:1`, `uvicorn app:app --port 5008 --workers 4`, run from `src/aemo_dashboard/web`. No `--reload`, so code changes need a restart of that window. The launch line exists in both `~/tmux_files/start_services.sh` (boot) and `~/tmux_files/restart_dashboards.sh` (nightly 00:15); a change to how it launches must go in both, plus the process signature in `monitor_services.py`.
@@ -32,6 +32,17 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **Battery capacity is measured usable capacity (LIVE 12 Dec 2026):** `duid_mapping.capacity_mw` / `storage_mwh` for batteries hold usable MW and MWh; registered values in `*_registered` columns. Nightly `build_battery_capacity.py` 06:20 (gate of five checks; mapping updated only when green). Tables `battery_capacity`, `battery_capacity_monthly` (aemo DB) and `battery_unit5` (bids DB, from 1 Nov 2025). Batteries tab excludes commissioning months and uses monthly usable MWh. Method in SYSTEM.md under `duid_mapping` maintenance; reasoning in the 12 Dec entry. **Open:** flagged units to review (LIMBESS1 537 vs 400 registered, CGBESS01, NESBESS1/2, TB2B1 45 vs 84, three es_unreliable fallbacks ERB02/SMTHBES1/TRGBESS1); staging DB `data/battery_backfill_staging.duckdb` (delete once settled); worktrees in `~/worktrees/` (updater-battery, updater-refresh, dash-battery, bcap_test) can go.
 - **Trends charts (21 Dec):** EWM lines start after a full 30-day span (NEM from 2 Mar 2020); `penetration_tab.py` is patched identically in both checkouts. The thermal vs renewables card is titled "generation" with a "TWh annualised" axis. **Open:** `duid_mapping` lacks eight legacy battery generating DUIDs and mislabels two Bouldercombe DUIDs (21 Dec entry).
 - **Trap:** run the aemo-data-updater tests with `--ignore=tests/test_readonly_replica.py` — it overwrote the live dashboard replica on 12 Dec (see SYSTEM.md).
+- **Generators tab speed (24 Dec, diagnosed, NOT built):** plan in `snakeplay/AEMO_spot/plans/generators_tab_speed.md` on the Studio. **Everything in tmux `services` runs at macOS background priority, about 3x slower than the same code from an ssh shell;** time a page on 5008, not only on a 5099 server started over ssh.
+
+## 2026-12-24 — Generators tab: refining is slow, diagnosis and plan
+
+**Asked.** David: first load is acceptable, refining the selections is unusable; confirm and plan a fix. He suggested starting with nothing selected, or storing intermediate results.
+
+**Found.** (1) Each pill is a server round trip whose link is written from the last rendered page, so clicks made before the reply are lost: 11 clicks at 400 ms took about 15 s and kept one. (2) Everything starts selected, so SA wind takes 11 clicks. (3) `services` runs at background priority: 1Y takes 1.2 s live and 0.37 s from ssh. `taskpolicy` does not lift it.
+
+**Proposed, not built.** Filter in the browser (33 ms per change), pills that include rather than exclude, launch at normal priority, then a stored daily totals table (5Y query 681 ms to 8 ms). Nothing live was changed.
+
+**Open.** David to approve the plan. Separately, 5Y and custom revenue uses one 5-minute price per half-hour for Oct 2021 to mid-2024 (`prices30` raw rows): total overstated 1.6% in 2023 and 1.5% in 2024.
 
 ## 2026-12-21 — Trends charts start at the first full 30-day average
 
