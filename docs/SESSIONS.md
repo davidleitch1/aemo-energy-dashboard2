@@ -7,7 +7,7 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 ## State now (24 Dec 2026)
 
 - **Dashboard code:** `~/aemo-redesign` on .71 (davidleitch@192.168.68.71), branch `web-dashboard-redesign`, remote `davidleitch1/aemo-energy-dashboard2`. The whole app is one file, `src/aemo_dashboard/web/app.py` (~9,000 lines). Tests for the web app are in `tests/web/`; run with `/Users/davidleitch/aemo_production/aemo-energy-dashboard2/.venv/bin/python -m pytest tests/web -q` from the repo root.
-- **Live service:** tmux `services:1`, `uvicorn app:app --port 5008 --workers 4`, run from `src/aemo_dashboard/web`. No `--reload`, so code changes need a restart of that window. The launch line exists in both `~/tmux_files/start_services.sh` (boot) and `~/tmux_files/restart_dashboards.sh` (nightly 00:15); a change to how it launches must go in both, plus the process signature in `monitor_services.py`.
+- **Live service:** launchd job `com.itk.nem-dashboard` on port 5008, normal priority, since 24 Dec 2026. Restart after a code change with `~/tmux_files/start_dashboard.sh`; Ctrl-C in tmux `services:1` only stops a log tail. Boot and the 00:15 restart both call that script. Detail in SYSTEM.md "Services".
 - **Testing a change before deploy:** run a second uvicorn from the same directory on port 5099, check it at `http://192.168.68.71:5099/...`, then kill it and restart `services:1`.
 - **Collector:** `~/aemo_production/aemo-data-updater` on .71, tmux `services:0`.
 - **Integrity check:** `scripts/weekly_integrity.py` now runs daily at 04:17 over all 12 base tables (5-minute: prices5, scada5, transmission5, bdu5, curtailment_regional5, curtailment5, curtailment_duid5; 30-minute: prices30, scada30, transmission30, demand30, rooftop30; plus `demand30.demand_less_snsg`). It takes the DuckDB lock between collector cycles and does not stop the collector. Sunday emails the full report; other days email only if something was missing. 175 unreachable historic intervals are in `~/aemo_production/logs/integrity_known_gaps.json`. Survey time is NEM time (UTC+10): the host clock is on daylight saving. Detail in SYSTEM.md "Data integrity".
@@ -32,7 +32,9 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 - **Battery capacity is measured usable capacity (LIVE 12 Dec 2026):** `duid_mapping.capacity_mw` / `storage_mwh` for batteries hold usable MW and MWh; registered values in `*_registered` columns. Nightly `build_battery_capacity.py` 06:20 (gate of five checks; mapping updated only when green). Tables `battery_capacity`, `battery_capacity_monthly` (aemo DB) and `battery_unit5` (bids DB, from 1 Nov 2025). Batteries tab excludes commissioning months and uses monthly usable MWh. Method in SYSTEM.md under `duid_mapping` maintenance; reasoning in the 12 Dec entry. **Open:** flagged units to review (LIMBESS1 537 vs 400 registered, CGBESS01, NESBESS1/2, TB2B1 45 vs 84, three es_unreliable fallbacks ERB02/SMTHBES1/TRGBESS1); nightly job green on all 12 runs 13–24 Dec.
 - **Trends charts (21 Dec):** EWM lines start after a full 30-day span (NEM from 2 Mar 2020); `penetration_tab.py` is patched identically in both checkouts. The thermal vs renewables card is titled "generation" with a "TWh annualised" axis. **Open:** `duid_mapping` lacks eight legacy battery generating DUIDs and mislabels two Bouldercombe DUIDs (21 Dec entry).
 - **Package review (24 Dec, NOT applied):** `snakeplay/AEMO_spot/plans/dashboard_package_review.md` on the Studio. The hourly "data_freshness" lock texts are `monitor_services.py` opening the primary at :30; fix is to read `aemo_readonly.duckdb`. The shared dashboard venv is on July 2025 packages and DuckDB 1.3.2; DuckDB 1.4 support ended 17 Nov 2026. DuckDB 2.0.1 + pandas 2.3.3 + plotly 6.9.0 passes the web tests as today; pandas 3 breaks `outage_table` in `pasa_data.py`.
-- **Generators tab speed (24 Dec): built, NOT live, awaiting David's review.** Branch `generators-client-filter` (86262dc), worktree `~/worktrees/dash-generators`, test server on port 5099. To deploy: merge into `web-dashboard-redesign`, restart `services:1`, stop 5099, remove the worktree. Plan and remaining steps (normal launch priority, stored daily totals) in `snakeplay/AEMO_spot/plans/generators_tab_speed.md` on the Studio. **Everything in tmux `services` runs at macOS background priority, about 3x slower than the same code from an ssh shell;** start a test server through `tmux run-shell` to time it fairly.
+- **Generators tab (LIVE 24 Dec 18:40 AEDT):** filters, groups and totals in the browser (`web/generators_pivot.js`); only range changes call the server. **Half-hour prices** for Oct 2021 to Jul 2024 are averaged through `web/half_hour_prices.py` on every web page. Not built: stored daily totals (5Y now loads in about 1 s). The other tmux services still run at background priority.
+- **Open (found 24 Dec, both older than this work):** Prices › Year on year can return an error when two requests hit one worker at once (DuckDB "already attached", `price_yoy.py`); Station Analysis errors for a unit with no data in the range (HPRG1, NaN in the battery tiles).
+- **Open:** the launchd start has not been through a real reboot; the tmux fallback was tested.
 
 ## 2026-12-24 — Python and package review of all dashboards
 
@@ -45,6 +47,14 @@ Covers the NEM dashboard (FastAPI/HTMX app on .71) and the AEMO data collector. 
 **Decided.** Nothing yet; nothing live was changed. Recommendation is to keep the cloned replicas, fix the monitor, then upgrade in the order in the plan.
 
 **Open.** David to approve the plan.
+
+## 2026-12-24 (night) — Generators live, prices corrected everywhere, dashboard at normal priority
+
+**Asked.** David: put Generators live, make the price corrections elsewhere, start the dashboard at normal priority.
+
+**Prices.** All web pages now read `half_hour_prices.py`; a test fails if one reads `prices30` directly. Recent figures compared with the old service on 13 pages: unchanged to rounding, except Futures weekly spot (up to 0.13%, 2021–2024 weeks). Yr on yr left alone: it only looks back two years. The iPhone API and the stored `prices30` rows were not changed.
+
+**Priority.** launchd job in the user domain, chosen over a LaunchDaemon (needs the admin password) and over cron calling `ssh localhost` (needs a new key). Generators 1Y 1.2 s to 0.35 s, 5Y 3.5 s to about 1 s. Tested: crash (back in 1 s), nightly-style restart, launchd refusing (falls back to tmux). Old scripts kept as `*.bak_pre_launchd_20261224`.
 
 ## 2026-12-24 (evening) — Generators tab: filtering in the browser, 2021–2024 prices corrected
 

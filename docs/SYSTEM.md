@@ -22,7 +22,7 @@ Python for everything dashboard-side: `~/aemo_production/aemo-energy-dashboard2/
 | Win | Name | Port | Runs | DB |
 |---|---|---|---|---|
 | 0 | collector | — | `python -m aemo_updater.collectors.unified_collector_duckdb` in aemo-data-updater | writes `aemo_test.duckdb` |
-| 1 | itk-dashboard | 5008 | `uvicorn app:app --workers 4` from `aemo-redesign/src/aemo_dashboard/web` | readonly (hard-coded `DB_PATH` in app.py) |
+| 1 (log only) | itk-dashboard | 5008 | launchd job `com.itk.nem-dashboard`: `uvicorn app:app --workers 4` from `aemo-redesign/src/aemo_dashboard/web` | readonly (hard-coded `DB_PATH` in app.py) |
 | 2 | renewable-gauge | 5009 | `renewable_gauge_stacked.py` in dashboard2 | readonly |
 | 3 | spot-prices | 8081 | Panel app in dashboard2 | readonly |
 | 4 | iea-global | 5202 | `iea_dashboard/run.sh` | own data |
@@ -37,9 +37,11 @@ Python for everything dashboard-side: `~/aemo_production/aemo-energy-dashboard2/
 
 Windows 6 (status text) and 8 (karen gallery) are not NEM services.
 
-**Launch lines live in two scripts and must match:** `~/tmux_files/start_services.sh` (boot, via `@reboot` cron) and `~/tmux_files/restart_dashboards.sh` (nightly 00:15; restarts windows 1–4 only). Process signatures for the half-hourly health check are in `~/tmux_files/monitor_services.py`. No uvicorn runs with `--reload`: a code change needs `C-c` in the window and the launch line re-sent.
+**The NEM dashboard runs under launchd at normal priority (since 24 Dec 2026).** Everything started from the cron-launched tmux session runs at macOS background priority, about 3x slower. `~/tmux_files/start_dashboard.sh` starts or restarts it; `start_services.sh` and `restart_dashboards.sh` both call that script. The job file is `~/tmux_files/com.itk.nem-dashboard.plist`, loaded into the user domain, so no GUI login or password is needed. launchd restarts it after a crash. If launchd refuses, the script starts it in tmux window 1 as before and logs a WARNING in `restart_log.txt`. Window 1 tails `~/aemo_production/logs/itk-dashboard.log`. To stop it: `launchctl bootout user/501/com.itk.nem-dashboard`; Ctrl-C in window 1 only stops the log tail. The other services still run at background priority.
 
-**Deploying a web change:** run tests (`python -m pytest tests/web -q` in aemo-redesign), start a second uvicorn from the same directory on port 5099, check it, kill it, restart window 1. For a dashboard2 module change, restart window 1 *and* window 11 (and 2/3 if they use it).
+**The other services' launch lines live in two scripts and must match:** `~/tmux_files/start_services.sh` (boot, via `@reboot` cron) and `~/tmux_files/restart_dashboards.sh` (nightly 00:15; restarts windows 1–4 only). Process signatures for the half-hourly health check are in `~/tmux_files/monitor_services.py`. No uvicorn runs with `--reload`: a code change needs `C-c` in the window and the launch line re-sent.
+
+**Deploying a web change:** run tests (`python -m pytest tests/web -q` in aemo-redesign), start a second uvicorn from the same directory on port 5099, check it, kill it, run `~/tmux_files/start_dashboard.sh` (about 5 s of downtime). For a dashboard2 module change, do that *and* restart window 11 (and 2/3 if they use it).
 
 ## Data flow
 
